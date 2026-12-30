@@ -1,0 +1,23 @@
+[package]
+name = "Strata"
+version = "0.4.4"
+edition = "2021"
+license = "MIT"
+description = "Native Windows desktop window manager for WeChat, WeCom and DingTalk"
+
+[features]
+live-check = []
+
+[dependencies]
+windows-sys = {version="0.59",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_HiDpi","Win32_UI_Shell","Win32_UI_Accessibility","Win32_UI_Controls_Dialogs","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_System_LibraryLoader","Win32_System_Registry","Win32_Security","Win32_System_ProcessStatus","Win32_Storage_FileSystem","Win32_Networking_WinHttp","Win32_UI_Input_Ime","Win32_Graphics_GdiPlus","Win32_Graphics_Dwm","Win32_UI_Controls"]}
+serde_json="1"
+sha2="0.10"
+windows={version="0.58",features=["Foundation_Numerics","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite","Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_System_Com","Win32_UI_Accessibility","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_Ole","Win32_UI_Input_Ime"]}
+serde={version="1",features=["derive"]}
+
+[build-dependencies]
+resvg = { version = "0.45.1", default-features = false }
+
+[profile.release]
+strip=true
+opt-level="s"

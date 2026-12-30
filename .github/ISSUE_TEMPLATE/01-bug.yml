@@ -1,0 +1,51 @@
+name: 问题反馈
+description: 遇到窗口错位、账号切换异常、未读提醒不准或其他问题。
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请先搜索已有反馈，避免重复提交。
+        请勿粘贴聊天内容、账号、二维码、配置文件或未打码的截图。
+  - type: input
+    id: version
+    attributes:
+      label: Strata 版本
+      description: 在「设置 → 关于」中查看。无法打开时可填写下载的压缩包名称。
+      placeholder: 例如 0.4.4
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: 哪个客户端出现问题？
+      multiple: true
+      options:
+        - 微信
+        - 企业微信
+        - 钉钉
+        - 只有 Strata 界面
+        - 不确定
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 目前仅支持 Windows 11 x64。如果方便，请填写系统版本、屏幕缩放比例和客户端版本。
+      placeholder: 例如 Windows 11，双屏分别为 100% 和 150%
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 你做了什么？随后发生了什么？
+      description: 请按顺序描述操作，注明是否每次都能复现。
+      placeholder: |
+        1. 接入两个客户端。
+        2. 收起账号栏，切换到第二个账号。
+        3. 此时看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你希望看到什么结果？
+      placeholder: 例如切换后，账号栏宽度保持不变。

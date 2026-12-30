@@ -1,0 +1,23 @@
+name: 功能建议
+description: 说说你希望增加的功能，或哪个操作可以更方便。
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎分享想法。先看看是否已经有人提出相同的建议，有的话可以直接补充评论。
+        反馈会公开，请不要提供个人账号、聊天内容或未打码的截图。
+  - type: textarea
+    id: request
+    attributes:
+      label: 你希望 Strata 有什么改进？
+      description: 可以从日常使用中遇到的麻烦说起。
+      placeholder: 例如我常在两个账号间切换，希望用一个快捷键回到上一个账号。
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: 你设想的操作方式是什么？
+      description: 可选。可以用一个具体场景说明。

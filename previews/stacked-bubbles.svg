@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 64 64" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">双层气泡</title>
+  <defs>
+      <linearGradient id="fw-stack-field" x2=".8" y2="1">
+        <stop stop-color="#04aa96"/><stop offset="1" stop-color="#00637a"/>
+      </linearGradient>
+      <symbol id="fw-stack-logo" viewBox="0 0 64 64">
+        <rect width="64" height="64" rx="16" fill="url(#fw-stack-field)"/>
+        <rect x="10" y="12" width="35" height="28" rx="8" fill="#88f1d1"/>
+        <path d="M27 21H47a8 8 0 0 1 8 8v10a8 8 0 0 1-8 8h-4v7l-11-7h-5a8 8 0 0 1-8-8V29a8 8 0 0 1 8-8Z" fill="#fff" stroke="#078d88" stroke-width="3"/>
+        <path d="M29 33h16" stroke="#007b7a" stroke-width="4.8" stroke-linecap="round"/>
+      </symbol>
+  </defs>
+  <use xlink:href="#fw-stack-logo" width="64" height="64"/>
+</svg>
