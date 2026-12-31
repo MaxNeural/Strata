@@ -336,7 +336,28 @@ fn caption_cycle() {
         init();
         let _com = notify::Apartment::enter();
         let before = standalone_clients();
-        let mut app = test_host();
+        let strict = std::env::var_os("STRATA_FRAME_FOREGROUND").is_some();
+        let mut app = if strict {
+            make_host_with_style(false, WS_EX_APPWINDOW)
+        } else {
+            test_host()
+        };
+        // Windows can decline a foreground request. Allow activation of the
+        // diagnostic host, and never treat an occluded hit test as evidence.
+        let wait_foreground = |app: &mut App| {
+            if !strict {
+                return true;
+            }
+            let t = Instant::now();
+            while GetForegroundWindow() != app.h && t.elapsed() < Duration::from_secs(12) {
+                settle(app, 90);
+            }
+            if GetForegroundWindow() != app.h {
+                return false;
+            }
+            settle(app, 150);
+            true
+        };
         app.cfg["badge"] = json!(false);
         // Match the reported 1302 x 770 DIP window where the work area permits.
         let d = GetDpiForWindow(app.h) as i32;
@@ -372,6 +393,7 @@ fn caption_cycle() {
                 continue;
             };
             app.show();
+            ok &= wait_foreground(&mut app);
             app.action(Action::Select(i));
             settle(&mut app, 720);
             app.paint();
@@ -383,7 +405,7 @@ fn caption_cycle() {
             }
             let ctx = (app.h, vec![(c.kind, c.h)]);
             EnumWindows(Some(overlays), &ctx as *const _ as _);
-            ok &= check_min_target(&app, c);
+            ok &= (!strict || GetForegroundWindow() == app.h) && check_min_target(&app, c);
             if c.kind != 4 {
                 continue;
             }
@@ -403,11 +425,12 @@ fn caption_cycle() {
                 println!("cycle={cycle} one_click_min={minimized} child_iconic={child_min}");
                 ok &= minimized && !child_min;
                 app.show();
+                ok &= wait_foreground(&mut app);
                 app.layout(true);
                 settle(&mut app, 550);
                 app.paint();
                 println!("restored {}", describe(app.h, c.kind, c.h));
-                ok &= check_min_target(&app, c);
+                ok &= (!strict || GetForegroundWindow() == app.h) && check_min_target(&app, c);
             }
         }
         // Return to WeChat from WeCom to detect stale edges or caption colors.
@@ -419,7 +442,9 @@ fn caption_cycle() {
                 println!("reselect {}", describe(app.h, c.kind, c.h));
                 inspect_border(app.h, c.h);
                 let matched = inspect_title(&app, c);
-                ok &= check_min_target(&app, c) && (matched || GetForegroundWindow() != app.h);
+                ok &= (!strict || GetForegroundWindow() == app.h)
+                    && check_min_target(&app, c)
+                    && (matched || GetForegroundWindow() != app.h);
             }
         }
         while !app.restore_all() {

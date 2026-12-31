@@ -119,7 +119,7 @@ impl App {
                 218 + 60
                     * ((self.items.len() + self.list.len()).clamp(1, self.manage_slots()) as i32),
             ),
-            2 => (440, 476),
+            2 => (440, self.preferences_height().min((height - 18).max(220))),
             3 => (432, 642.min(height - 16)),
             4 => (188, 222),
             _ => (400, 460),
@@ -171,7 +171,7 @@ impl App {
             r.bottom,
             flags,
         );
-        let radius = scale(20);
+        let radius = scale(if self.page == 4 { 20 } else { 32 });
         let w = scale(x + ww) - scale(x);
         let h = scale(y + hh) - scale(y);
         let rg = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius);

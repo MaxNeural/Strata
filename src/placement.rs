@@ -152,6 +152,44 @@ fn position_after_monitor_removal() {
     assert_eq!(b.fit(a, 120).x, -1536);
 }
 #[test]
+fn common_scales_keep_the_native_rail_inside_its_client() {
+    for dpi in [96, 120, 144, 192] {
+        for (x, y) in [(-1992, 0), (0, -768), (241, 115)] {
+            let a = RECT {
+                left: x,
+                top: y,
+                right: x + 1475 * dpi / 96,
+                bottom: y + 905 * dpi / 96,
+            };
+            let b = Bounds::fit(
+                Bounds {
+                    x,
+                    y,
+                    width: 1160 * dpi / 96,
+                    height: 770 * dpi / 96,
+                    max: false,
+                },
+                a,
+                dpi,
+            );
+            assert_eq!(scale_for(b.width, b.height, dpi), dpi);
+            for side in [sidebar::NARROW, sidebar::WIDE] {
+                for k in PLATFORMS {
+                    let left = b.x + side * dpi / 96;
+                    let top = b.y + chrome::frame_top(k, dpi);
+                    let height = b.height - chrome::frame_top(k, dpi);
+                    let width = b.width - side * dpi / 96;
+                    assert!(left > b.x && top >= b.y && width >= 944 * dpi / 96);
+                    assert_eq!(
+                        (left + width, top + height),
+                        (b.x + b.width, b.y + b.height)
+                    );
+                }
+            }
+        }
+    }
+}
+#[test]
 fn fit_small_work_areas() {
     for (w, h, d) in [
         (1366, 710, 144),

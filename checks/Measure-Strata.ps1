@@ -56,7 +56,9 @@ namespace StrataCheck {
 }
 $names = @('Strata','Weixin','WeChat','DingTalk','DingDing','WXWork')
 $targets = @(Get-Process | Where-Object {
-    $_.ProcessName -in $names -and (!$ProcessIds.Count -or $_.Id -in $ProcessIds)
+    # Include a Cargo live-check binary only if explicitly selected by PID.
+    ($_.ProcessName -in $names -and (!$ProcessIds.Count -or $_.Id -in $ProcessIds)) -or
+    ($_.Id -in $ProcessIds -and $_.ProcessName -match '^Strata-[a-f0-9]{16}$')
 })
 if (!$targets.Count) { throw 'No matching processes.' }
 if ($ProcessIds.Count -and ($ProcessIds | Where-Object { $_ -notin $targets.Id })) {

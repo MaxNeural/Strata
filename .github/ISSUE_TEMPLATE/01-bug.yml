@@ -13,7 +13,7 @@ body:
     attributes:
       label: Strata 版本
       description: 在「设置 → 关于」中查看。无法打开时可填写下载的压缩包名称。
-      placeholder: 例如 0.4.4
+      placeholder: 例如 0.5.0
     validations:
       required: true
   - type: dropdown
@@ -27,17 +27,31 @@ body:
         - 钉钉
         - 只有 Strata 界面
         - 不确定
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: 哪一步出现问题？
+      multiple: true
+      options:
+        - 启动、升级或开机自启
+        - 发现与接入窗口
+        - 切换账号、输入或快捷键
+        - 拖动、缩放、跨屏或还原
+        - 未读提醒或托盘图标
+        - 内存或 CPU 占用
+        - 弹出窗口或退出
+        - 其他
   - type: input
     id: environment
     attributes:
       label: 运行环境
-      description: 目前仅支持 Windows 11 x64。如果方便，请填写系统版本、屏幕缩放比例和客户端版本。
+      description: 请尽量填写 Windows 11 版本、客户端版本和每块屏幕的缩放比例。
       placeholder: 例如 Windows 11，双屏分别为 100% 和 150%
   - type: textarea
     id: reproduce
     attributes:
       label: 你做了什么？随后发生了什么？
-      description: 请按顺序描述操作，注明是否每次都能复现。
+      description: 请按顺序描述操作，注明是否每次都能复现。涉及性能时，请区分 Strata 和客户端进程，并说明观察时长。
       placeholder: |
         1. 接入两个客户端。
         2. 收起账号栏，切换到第二个账号。

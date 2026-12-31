@@ -34,15 +34,29 @@ unsafe fn check(app: &mut App) -> i32 {
     }
     app.action(Settings);
     app.paint();
-    if ![Theme(0), Theme(1), Theme(2), Tab(1), Tab(2), Quit]
-        .iter()
-        .all(|v| painted(app, *v))
+    if ![
+        Theme(0),
+        Theme(1),
+        Theme(2),
+        Tab(1),
+        Tab(2),
+        Quit,
+        Startup,
+        Collapse,
+        Unread,
+        Hotkey,
+        ClearKey,
+        Auto,
+        Manage,
+    ]
+    .iter()
+    .all(|v| painted(app, *v))
     {
         return 15;
     }
     app.action(Tab(1));
     app.paint();
-    if ![Hotkey, ClearKey, Guard, Auto, CombineTray]
+    if ![Tab(0), Guard, HideClose, CombineTray]
         .iter()
         .all(|v| painted(app, *v))
     {
@@ -112,7 +126,8 @@ unsafe fn exercise(mut app: Box<App>) -> (Box<App>, i32) {
     for (action, page, tab) in [
         (Action::Settings, 2, 0),
         (Action::Tab(1), 2, 1),
-        (Action::Hotkey, 2, 1),
+        (Action::Tab(0), 2, 0),
+        (Action::Hotkey, 2, 0),
     ] {
         let Some(events) = click(&app, action) else {
             return (app, 24);

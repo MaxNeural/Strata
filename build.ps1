@@ -3,7 +3,7 @@ param(
     [string]$OutputDirectory=$PSScriptRoot,
     [string]$UpdateBaseUrl='',
     [string]$ToolchainRoot=$env:STRATA_TOOLCHAIN_ROOT,
-    [ValidateSet('survey','observe','fixtures','roundtrip','tray_survey','topology','latency','ding_entry','edit_focus','interactive','motion','client_motion','frame_checks::inspect_frames','frame_checks::caption_cycle','frame_checks::inspect_overlay','capture_checks::bounded_copies','capture_checks::idle_and_toggle','mounted_checks::slide_checks::slide','mounted_checks::slide_checks::real_slide','mounted_checks::slide_checks::work_visibility','mounted_checks::slide_checks::rail_preview','mounted_checks::pinning','mounted_checks::background','mounted_checks::recover','mounted_checks::stale_rails','mounted_checks::real_pinning','mounted_checks::passive','mounted_checks::rail_scale','mounted_checks::pointer_drag','replay')][string]$ClientCheck,
+    [ValidateSet('survey','observe','fixtures','roundtrip','tray_survey','topology','latency','ding_entry','edit_focus','edit_focus_direct','edit_unhosted','edit_basic','interactive','motion','client_motion','frame_checks::inspect_frames','frame_checks::caption_cycle','frame_checks::inspect_overlay','capture_checks::bounded_copies','capture_checks::idle_and_toggle','mounted_checks::slide_checks::slide','mounted_checks::slide_checks::rail_cache','mounted_checks::surfaces::paint_budget','mounted_checks::slide_checks::real_slide','mounted_checks::slide_checks::work_visibility','mounted_checks::slide_checks::rail_preview','mounted_checks::pinning','mounted_checks::acceptance::cycles','mounted_checks::acceptance::resize_lifecycle','mounted_checks::displays::switch_screens','mounted_checks::displays::real_screens','mounted_checks::displays::real_no_badges','mounted_checks::background','mounted_checks::recover','mounted_checks::stale_rails','mounted_checks::real_pinning','mounted_checks::passive','mounted_checks::rail_scale','mounted_checks::pointer_drag','replay','upgrade::local_package_rollback')][string]$ClientCheck,
     [ValidateSet('weixin','wecom','ding')][string[]]$Clients
 )
 $ErrorActionPreference = 'Stop'
@@ -81,7 +81,7 @@ try {
     }
     if ($ClientCheck) {
         # roundtrip, interactive, client_motion and ding_entry explicitly request tests with installed clients.
-        if ($ClientCheck -in 'roundtrip','interactive','client_motion','frame_checks::caption_cycle','mounted_checks::slide_checks::real_slide','mounted_checks::real_pinning' -and (-not $Clients)) {
+        if ($ClientCheck -in 'roundtrip','interactive','client_motion','frame_checks::caption_cycle','mounted_checks::slide_checks::real_slide','mounted_checks::real_pinning','mounted_checks::displays::real_screens','mounted_checks::displays::real_no_badges' -and (-not $Clients)) {
             throw 'Specify the target platforms with -Clients weixin,wecom,ding'
         }
         $previous = $env:FW_LIVE_CLIENTS
@@ -94,7 +94,18 @@ try {
             } else {
                 $arguments += '--ignored'
             }
-            $testName = if ($case -eq 'replay') { 'budget::tests::replay_incident' } else { "live::$case" }
+            $testName = switch ($case) {
+                'replay' { 'budget::tests::replay_incident' }
+                'upgrade::local_package_rollback' {
+                    foreach ($name in 'STRATA_PREVIOUS_EXE','STRATA_NEXT_EXE','STRATA_PREVIOUS_SHA','STRATA_NEXT_SHA') {
+                        if (![Environment]::GetEnvironmentVariable($name, 'Process')) {
+                            throw "Set $name before testing the packages. See docs/TESTING.md."
+                        }
+                    }
+                    $case
+                }
+                default { "live::$case" }
+            }
             cargo test --release --locked --features live-check $testName -- @arguments
             if ($LASTEXITCODE) { throw "Client check failed ($case)" }
         } finally { $env:FW_LIVE_CLIENTS = $previous }

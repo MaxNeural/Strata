@@ -36,6 +36,11 @@ pub struct Watch {
     last_avatar: Option<Instant>,
     last_good: Option<Instant>,
     first_blank: Option<Instant>,
+    // Freshly mounted windows can present the navigation background before
+    // painting badges. A positive is actionable at once. Only the initial
+    // zero needs a second, separate observation.
+    zero_since: Option<Instant>,
+    avatar_misses: u8,
     pub(crate) urgent: bool,
     #[cfg(test)]
     pub(crate) period: u64,
@@ -44,6 +49,10 @@ pub struct Watch {
     nav_job: Option<ResultFor<Option<access::Navigation>>>,
     last_nav: Option<Instant>,
     resolved: bool,
+    // Only a hash of public profile metadata, valid for the current HWND.
+    // Keep it separate from the UI key so a third duplicate is also caught.
+    profile_id: Option<String>,
+    ambiguous: bool,
     pub edited: bool,
     tries: u8,
     last_profile: Option<Instant>,
@@ -81,6 +90,7 @@ impl Watch {
         self.unknown = false;
         self.stale = None;
         self.first_blank = None;
+        self.zero_since = None;
         self.tray_job = None;
         self.last_good = None;
         self.image_enabled = false;
@@ -152,6 +162,9 @@ impl Watch {
         if self.burst_until.is_some_and(|t| Instant::now() < t) {
             return Duration::from_millis(80);
         }
+        if self.zero_since.is_some() {
+            return Duration::from_millis(100);
+        }
         if self.first_blank.is_some_and(|t| t.elapsed().as_secs() >= 2) {
             return Duration::from_millis(650);
         }
@@ -168,6 +181,27 @@ impl Watch {
         Duration::from_millis(ms)
     }
     fn observe(&mut self, unread: &mut u32, count: Option<u32>, dot: bool) -> bool {
+        let now = Instant::now();
+        if self.last_good.is_none() && matches!(count, None | Some(0)) {
+            let first = self.stale.is_none();
+            if first {
+                self.stale = Some((*unread, self.unknown));
+                self.rail_due = true;
+            }
+            if count.is_none() {
+                self.zero_since = None;
+                self.first_blank.get_or_insert(now);
+                return first && !self.provisional();
+            }
+            // A cached reading may still belong to a half-painted rail. The
+            // worker re-hashes the current pixels on every observation.
+            if now.saturating_duration_since(*self.zero_since.get_or_insert(now))
+                < Duration::from_millis(100)
+            {
+                return first && !self.provisional();
+            }
+        }
+        self.zero_since = None;
         if let Some(n) = count {
             self.first_blank = None;
             self.last_good = Some(Instant::now());
@@ -335,9 +369,6 @@ impl Worker {
                     unsafe {
                         PostMessageW(main as _, BADGE, 0, 0);
                     }
-                    if job.enabled {
-                        digits::prepare();
-                    }
                 }
             })
             .ok()?;
@@ -365,6 +396,7 @@ impl Watch {
         self.image_enabled = job.enabled;
         self.urgent = false;
         if job.avatar {
+            self.avatar_misses = self.avatar_misses.saturating_add(1);
             self.last_avatar = self.last_image;
         }
         true
@@ -391,6 +423,7 @@ impl Watch {
     }
     pub fn refresh_avatar(&mut self) {
         self.last_avatar = None;
+        self.avatar_misses = 0;
         self.urgent = true;
     }
     fn set_paused(&mut self, pause: bool, enabled: bool, unread: &mut u32) -> bool {
@@ -401,6 +434,7 @@ impl Watch {
         self.last_image = None;
         self.last_good = None;
         self.first_blank = None;
+        self.zero_since = None;
         self.urgent = !pause;
         if pause {
             self.stop_worker();
@@ -601,13 +635,57 @@ impl App {
             ReleaseCapture();
         }
     }
+    fn multiple_profiles(&self, kind: usize) -> bool {
+        matches!(kind, 0 | 3)
+            && self
+                .items
+                .iter()
+                .filter(|v| v.c.kind == kind)
+                .nth(1)
+                .is_some()
+    }
+
+    // When a second instance makes a previously unambiguous slot unsafe,
+    // release inherited settings. A deliberate edit on this live window
+    // still belongs to that window. Saved records are left untouched.
+    unsafe fn isolate_inherited(&mut self, i: usize) {
+        let old = self.extra.keys[i].clone();
+        let v = &self.items[i];
+        if v.watch.edited || old.starts_with('~') {
+            return;
+        }
+        let temporary = format!("~{}:{}", v.c.kind, v.watch.serial);
+        self.release_key(&old);
+        self.extra.keys[i] = temporary;
+        self.assign_number(i);
+        self.extra.change_order = true;
+        self.hide_tip();
+    }
+
+    pub(crate) unsafe fn recheck_slots(&mut self, kind: usize) {
+        if !self.multiple_profiles(kind) {
+            return;
+        }
+        for i in 0..self.items.len() {
+            let id = &self.extra.keys[i];
+            if self.items[i].c.kind == kind && id.contains('-') && self.cfg["notes"][id].is_object()
+            {
+                self.isolate_inherited(i);
+            }
+        }
+    }
+
     pub unsafe fn by_slot(&mut self, i: usize) {
         let old = self.extra.keys[i].clone();
         if !old.starts_with('~') {
             return;
         }
-        let id = format!("{}-{}", self.items[i].c.kind, self.items[i].watch.ordinal);
-        if self.extra.keys.contains(&id) {
+        let kind = self.items[i].c.kind;
+        let id = format!("{}-{}", kind, self.items[i].watch.ordinal);
+        if self.items[i].watch.ambiguous
+            || (self.multiple_profiles(kind) && self.cfg["notes"][&id].is_object())
+            || self.extra.keys.contains(&id)
+        {
             return;
         }
         self.release_key(&old);
@@ -623,38 +701,45 @@ impl App {
         self.extra.change_order = true;
     }
     pub unsafe fn resolve(&mut self, i: usize, profile: access::PublicProfile) {
-        let old = self.extra.keys[i].clone();
         let id = profile.id;
         let item = &mut self.items[i];
         item.watch.region = profile.region;
         item.watch.resolved = true;
-        if item.c.kind >= 4 {
+        let kind = item.c.kind;
+        if kind >= 4 {
             return;
         }
-        if old == id {
-            return;
-        }
-        if self.extra.keys.contains(&id) {
-            self.by_slot(i);
-            return;
-        }
+        item.watch.profile_id = Some(id.clone());
+        let legacy = format!("{}-{}", kind, item.watch.ordinal);
         let just_edited = item.watch.edited;
-        let legacy = format!("{}-{}", item.c.kind, item.watch.ordinal);
-        if old.starts_with('~')
-            && !self.cfg["notes"][&old].is_object()
+        if let Some(other) = self.items.iter().enumerate().position(|(j, v)| {
+            j != i && (v.watch.profile_id.as_ref() == Some(&id) || self.extra.keys[j] == id)
+        }) {
+            for slot in [other, i] {
+                self.items[slot].watch.ambiguous = true;
+                self.isolate_inherited(slot);
+            }
+            return;
+        }
+        if self.extra.keys[i] == id || self.items[i].watch.ambiguous {
+            return;
+        }
+        // A legacy slot is a position, never proof that the newly observed
+        // identity owns its nickname or shortcut. Preserve it in place for
+        // single-client use, but do not migrate it to a different identity.
+        if !just_edited
+            && !self.multiple_profiles(kind)
             && self.cfg["notes"][&legacy].is_object()
             && !self.cfg["notes"][&id].is_object()
         {
-            self.extra.keys[i] = legacy;
+            self.by_slot(i);
+            return;
         }
         let old = self.extra.keys[i].clone();
         let old_note = self.cfg["notes"][&old].clone();
-        let already = self.cfg["notes"][&id].is_object();
         self.release_key(&old);
         self.extra.keys[i] = id.clone();
-        // A note entered before the UIA reply belongs to this instance. Never
-        // overwrite existing saved preferences with a legacy order guess.
-        if old_note.is_object() && (old.starts_with('~') || just_edited || !already) {
+        if just_edited && old_note.is_object() {
             let notes = self.cfg["notes"].as_object_mut().unwrap();
             notes.remove(&old);
             notes.insert(id.clone(), old_note.clone());
@@ -943,17 +1028,18 @@ impl App {
                         });
                     }
                 }
-                if avatar && !obs.avatar.is_empty() && v.avatar != obs.avatar {
-                    v.avatar = obs.avatar;
-                    changed = true
+                if avatar && !obs.avatar.is_empty() {
+                    watch.avatar_misses = 0;
+                    if v.avatar != obs.avatar {
+                        v.avatar = obs.avatar;
+                        changed = true
+                    }
                 }
             }
             if let Some(Some(count)) = receive(&mut watch.tray_job, serial) {
-                if enabled && once && watch.first_blank.is_some() {
-                    let old = watch.last_good;
-                    badge_changed |= watch.observe(&mut v.unread, Some(count), count != 0);
-                    watch.last_good = old;
-                } else if enabled && once && parked && v.unread == 0 && count > 0 {
+                // A tray icon may blink late or disappear. It is a hint,
+                // never proof of zero or authority to open a conversation.
+                if enabled && once && parked && v.unread == 0 && count > 0 {
                     badge_changed |= watch.show_notice(now);
                 }
             }
@@ -988,7 +1074,12 @@ impl App {
             let avatar_due = avatar
                 && watch.last_avatar.is_none_or(|t| {
                     if v.avatar.is_empty() {
-                        t.elapsed() >= Duration::from_secs(4)
+                        let retry = match watch.avatar_misses {
+                            0 | 1 => 350,
+                            2 => 1100,
+                            _ => 4000,
+                        };
+                        t.elapsed() >= Duration::from_millis(retry)
                     } else {
                         t.elapsed() >= Duration::from_secs(30) && (enabled || watch.urgent)
                     }
@@ -1036,6 +1127,50 @@ impl App {
             }
         }
     }
+}
+
+#[test]
+fn initial_zero_waits_for_a_second_paint_and_positive_is_immediate() {
+    let mut w = Watch::default();
+    let mut count = 0;
+    assert!(w.observe(&mut count, Some(0), false));
+    assert!(
+        !w.reliable(),
+        "first paint cannot authorize hiding the client's tray"
+    );
+    assert_eq!(w.stale, Some((0, false)));
+    assert!(w.observe(&mut count, Some(12), false));
+    assert!(w.reliable() && w.stale.is_none());
+    assert_eq!(count, 12);
+    assert!(w.observe(&mut count, Some(0), false));
+    assert!(w.reliable() && count == 0);
+    w.reset_badge();
+    assert!(w.observe(&mut count, None, false));
+    assert!(!w.reliable() && w.stale.is_some());
+    w.observe(&mut count, Some(0), false);
+    assert!(!w.reliable());
+}
+
+#[test]
+fn confirmed_initial_zero_requires_separate_valid_frames() {
+    let mut w = Watch::default();
+    let mut n = 0;
+    assert!(w.observe(&mut n, Some(0), false));
+    assert!(w.rail_due && !w.reliable());
+    w.zero_since = Some(Instant::now() - Duration::from_millis(300));
+    w.observe(&mut n, None, false);
+    assert!(!w.reliable());
+    w.observe(&mut n, Some(0), false);
+    assert!(!w.reliable());
+    w.zero_since = Some(Instant::now() - Duration::from_millis(300));
+    assert!(w.observe(&mut n, Some(0), false));
+    assert!(w.reliable() && w.stale.is_none() && n == 0);
+    w.set_paused(true, true, &mut n);
+    w.set_paused(false, true, &mut n);
+    w.observe(&mut n, Some(0), false);
+    assert!(!w.reliable());
+    w.observe(&mut n, Some(1), true);
+    assert!(w.reliable() && n == 1 && w.unknown);
 }
 
 #[test]

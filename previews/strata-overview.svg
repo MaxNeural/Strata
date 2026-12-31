@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="384" viewBox="0 0 1200 384" role="img" aria-labelledby="title desc">
+  <title id="title">Strata · 微信、企业微信和钉钉，一扇窗口随手切换</title>
+  <desc id="desc">功能示意。侧栏里有个人微信、工作微信、企业微信和钉钉。托盘按账号列出两条提醒，一条显示数量，另一条只显示新消息。</desc>
+  <defs>
+    <linearGradient id="field" x1="0" y1=".4" x2="1" y2=".65">
+      <stop stop-color="#08212a"/><stop offset=".58" stop-color="#0c393f"/><stop offset="1" stop-color="#09645e"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#39dfb5" stop-opacity=".55"/><stop offset="1" stop-color="#11af98" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brand" x2=".8" y2="1">
+      <stop stop-color="#04aa96"/><stop offset="1" stop-color="#00637a"/>
+    </linearGradient>
+    <clipPath id="outer"><rect width="1200" height="384" rx="24"/></clipPath>
+    <g id="curves" fill="none" stroke="#99ffdf" stroke-width="1.25">
+      <path d="M-40 465C270 380 518 556 665 228S985 160 1275 -66"/>
+      <path d="M-40 482C276 400 524 568 677 239S997 172 1275 -46"/>
+      <path d="M-40 499C282 420 530 580 689 250S1009 184 1275 -26"/>
+      <path d="M-40 516C288 440 536 592 701 261S1021 196 1275 -6"/>
+    </g>
+  </defs>
+  <g clip-path="url(#outer)" font-family="'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif">
+    <rect width="1200" height="384" fill="url(#field)"/>
+    <ellipse cx="874" cy="13" rx="482" ry="364" fill="url(#glow)"/>
+    <g opacity=".23">
+      <use xlink:href="#curves" transform="translate(-55 -62)"/>
+      <use xlink:href="#curves" transform="translate(-8 -14)"/>
+      <use xlink:href="#curves" transform="translate(39 34)"/>
+      <use xlink:href="#curves" transform="translate(86 82)"/>
+      <use xlink:href="#curves" transform="translate(133 130)"/>
+      <use xlink:href="#curves" transform="translate(180 178)"/>
+    </g>
+    <g transform="translate(64 54)">
+      <rect width="64" height="64" rx="16" fill="url(#brand)" stroke="#69fbce" stroke-opacity=".25"/>
+      <rect x="10" y="12" width="35" height="28" rx="8" fill="#88f1d1"/>
+      <path d="M27 21H47a8 8 0 0 1 8 8v10a8 8 0 0 1-8 8h-4v7l-11-7h-5a8 8 0 0 1-8-8V29a8 8 0 0 1 8-8Z" fill="#fff" stroke="#078d88" stroke-width="3"/>
+      <path d="M29 33h16" stroke="#007b7a" stroke-width="4.8" stroke-linecap="round"/>
+    </g>
+    <text x="146" y="106" font-size="55" font-weight="700" letter-spacing="-1.8" fill="#fff">Strata</text>
+    <g font-size="42" font-weight="700">
+      <text x="62" y="194" fill="#f1fffc">微信、企业微信、钉钉</text>
+      <text x="62" y="252" fill="#87f7d7">在同一扇窗口里切换</text>
+    </g>
+    <g transform="translate(65 307)" fill="#badedc">
+      <path d="M0 0h9v9H0zm11 0h9v9h-9zM0 11h9v9H0zm11 0h9v9h-9z"/>
+      <text x="34" y="17" font-size="20" font-weight="600">Windows 11 x64</text>
+      <path d="M210 1v19" stroke="#66878a"/>
+      <text x="232" y="17" font-size="20">Rust + Win32</text>
+    </g>
+    <!-- Illustrative accounts only. The actual app renders the previews in src/tests.rs. -->
+    <g transform="translate(655 29)">
+      <rect x="2" y="12" width="274" height="326" rx="30" fill="#001f27" opacity=".22"/>
+      <rect width="274" height="326" rx="28" fill="#f5fafb"/>
+      <text x="25" y="44" font-size="20" font-weight="600" fill="#132d36">我的账号</text>
+      <g fill="none" stroke="#51696e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="226" y="27" width="22" height="19" rx="3"/><path d="M241 27v19m-6-14-4 4 4 4"/>
+      </g>
+      <rect x="12" y="65" width="250" height="57" rx="16" fill="#d7f2ed"/>
+      <g font-size="20" fill="#16313b" font-weight="600">
+        <text x="91" y="101">工作微信</text>
+        <text x="91" y="162">个人微信</text>
+        <text x="91" y="223">企业微信</text>
+        <text x="91" y="284">钉钉</text>
+      </g>
+      <circle cx="47" cy="94" r="24" fill="none" stroke="#008b80" stroke-width="2.5"/>
+      <circle cx="47" cy="94" r="20" fill="#067b70"/>
+      <circle cx="47" cy="155" r="20" fill="#525fc1"/>
+      <circle cx="47" cy="216" r="20" fill="#b3593a"/>
+      <circle cx="47" cy="277" r="20" fill="#346a94"/>
+      <g font-size="18" font-weight="600" fill="#fff" text-anchor="middle">
+        <text x="47" y="100">工</text><text x="47" y="161">个</text>
+        <text x="47" y="222">企</text><text x="47" y="283">钉</text>
+        <rect x="53" y="67" width="31" height="22" rx="11" fill="#d31940"/>
+        <text x="68" y="83" font-size="15">17</text>
+        <circle cx="64" cy="138" r="7" fill="#d31940"/>
+      </g>
+    </g>
+    <g transform="translate(854 165)">
+      <rect x="3" y="10" width="298" height="137" rx="22" fill="#002126" opacity=".2"/>
+      <rect width="298" height="137" rx="22" fill="#1c292e" stroke="#4f686c" stroke-width="1.5"/>
+      <rect x="9" y="9" width="280" height="57" rx="15" fill="#194947"/>
+      <circle cx="41" cy="37" r="19" fill="#078374"/>
+      <circle cx="41" cy="99" r="19" fill="#525fc1"/>
+      <g font-size="18" font-weight="600" fill="#fff">
+        <text x="32" y="43">工</text><text x="32" y="105">个</text>
+        <text x="75" y="44">工作微信</text><text x="75" y="106">个人微信</text>
+        <rect x="237" y="22" width="39" height="30" rx="15" fill="#d31940"/>
+        <text x="256" y="44" text-anchor="middle">17</text>
+        <rect x="202" y="83" width="74" height="32" rx="16" fill="#194947"/>
+        <text x="239" y="105" fill="#8bf2db" text-anchor="middle" font-size="17">新消息</text>
+      </g>
+    </g>
+  </g>
+</svg>

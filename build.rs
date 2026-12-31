@@ -1,6 +1,8 @@
 use std::{env, fs, path::PathBuf, process::Command};
 #[path = "src/releases/origin.rs"]
 mod origin;
+#[path = "src/digits/render.rs"]
+mod render;
 // Each image is rendered directly from the selected vector, at its native
 // pixel size. PNG-backed ICO frames preserve the premultiplied edges.
 fn icon(dir: &std::path::Path) -> Vec<u8> {
@@ -44,6 +46,14 @@ fn main() {
     println!("cargo:rerun-if-changed=previews/stacked-bubbles.svg");
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(dir.join("strata.ico"), icon(&dir)).unwrap();
+    for source in [
+        "src/digits/glyph.rs",
+        "src/digits/render.rs",
+        "src/typography.rs",
+    ] {
+        println!("cargo:rerun-if-changed={source}");
+    }
+    fs::write(dir.join("strata-digits.bin"), render::atlas()).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Strata.manifest");
     println!("cargo:rerun-if-changed=src/releases/origin.rs");

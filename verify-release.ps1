@@ -34,6 +34,10 @@ if ($Package) {
     foreach ($path in $files) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing release file: $path" }
     }
+    $notice = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -TotalCount 1
+    if ($notice -ne "Strata $($version.FileVersion) | Third-party notices") {
+        throw 'The notice file and executable versions do not match. Review the dependency notices before packaging.'
+    }
     Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)

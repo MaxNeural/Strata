@@ -64,7 +64,18 @@ impl Travel {
         self.from + ((self.to - self.from) as f64 * eased).round() as i32
     }
 }
+// A burst of toggles shares at most one prepared text/avatar layer. Its
+// contents are exclusively Strata artwork, never a client frame or badge.
+// Use the existing housekeeping timer, without another wake-up source.
+const IDLE: Duration = Duration::from_millis(850);
+pub struct PendingRail {
+    due: Instant,
+    artwork: Option<(u64, motion::Band)>,
+}
 pub struct Slide {
+    #[cfg(all(test, feature = "live-check"))]
+    pub reused: bool,
+    signature: Option<u64>,
     travel: Travel,
     pub width: i32,
     dpi: i32,
@@ -81,6 +92,53 @@ unsafe fn enabled() -> bool {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut _ as _, 0) != 0 && on != 0
 }
 impl App {
+    fn rail_signature(&self, dpi: i32, height: i32, dark: bool) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.items.is_empty() || self.extra.filter {
+            return None;
+        }
+        let mut key = DefaultHasher::new();
+        let slots = ui::account_capacity(height * 96 / dpi);
+        let start = self.scroll.min(self.items.len().saturating_sub(slots));
+        (dpi, height, dark, self.selected, start).hash(&mut key);
+        for (i, item) in self.items.iter().enumerate().skip(start).take(slots) {
+            let note = &self.cfg["notes"][&self.extra.keys[i]];
+            // Local image files can be edited without a corresponding
+            // change to the stored path. Let their own cache revalidate.
+            let mode = note["mode"].as_u64().unwrap_or(0);
+            if mode == 2 {
+                return None;
+            }
+            item.c.identity().hash(&mut key);
+            (item.c.kind, self.number(i), mode, note["color"].as_u64()).hash(&mut key);
+            note["name"].as_str().hash(&mut key);
+            (item.watch.stale.is_some(), item.watch.paused).hash(&mut key);
+            if mode == 0 {
+                item.avatar.hash(&mut key);
+            }
+        }
+        Some(key.finish())
+    }
+    pub(super) fn release_hidden_surfaces(&mut self) {
+        // Keep account identities, live badge workers and delivery state.
+        // Visible surfaces will be repainted by the restore/layout event.
+        self.extra.motion.invalidate();
+        self.extra.badge_backgrounds.clear();
+        if let Some(pending) = self.extra.pending_rail.as_mut() {
+            pending.artwork = None;
+        }
+    }
+    pub(super) fn settle_rail(&mut self, force: bool) {
+        if self.extra.pending_rail.as_ref().is_some_and(|pending| {
+            force
+                || (self.extra.slide.is_none()
+                    && !self.extra.motion.active
+                    && Instant::now() >= pending.due)
+        }) {
+            self.extra.pending_rail = None;
+            self.save();
+        }
+    }
     unsafe fn new_slide(&mut self, from: i32, to: i32) -> Option<Slide> {
         if self.page != 0
             || self.extra.motion.active
@@ -106,28 +164,40 @@ impl App {
         if dc.is_null() {
             return None;
         }
+        let dark = self.dark();
+        let area = i64::from(band_width) * i64::from(r.bottom);
+        // Keep no more than 4 MiB temporarily between transitions.
+        let signature = (area <= 1_048_576)
+            .then(|| self.rail_signature(dpi, r.bottom, dark))
+            .flatten();
+        let warmed = self.extra.pending_rail.as_mut().and_then(|p| {
+            p.artwork.take().and_then(|(key, layer)| {
+                (Some(key) == signature && Instant::now() < p.due).then_some(layer)
+            })
+        });
+        let reused = warmed.is_some();
         let band = motion::Band::scratch(dc, band_width, r.bottom);
-        let artwork = if band.is_some()
-            && !self.items.is_empty()
-            && !self.extra.filter
-            && i64::from(band_width) * i64::from(r.bottom) <= 2_097_152
-        {
-            motion::Band::scratch(dc, band_width, r.bottom)
-        } else {
-            None
-        };
+        let artwork = warmed.or_else(|| {
+            if band.is_some() && !self.items.is_empty() && !self.extra.filter && area <= 2_097_152 {
+                motion::Band::scratch(dc, band_width, r.bottom)
+            } else {
+                None
+            }
+        });
         ReleaseDC(self.h, dc);
         let band = band?;
-        let dark = self.dark();
         let client = self.items.get(self.selected).map(|v| v.c.identity());
         Some(Slide {
+            #[cfg(all(test, feature = "live-check"))]
+            reused,
             travel: Travel::new(from, to, Instant::now()),
             width: from,
             dpi,
             size: (r.right, r.bottom),
             client,
             band,
-            preparing: artwork.is_some(),
+            signature,
+            preparing: artwork.is_some() && !reused,
             artwork,
             band_width,
             dark,
@@ -167,10 +237,18 @@ impl App {
         self.layout(false);
     }
     pub(super) unsafe fn stop_sidebar(&mut self) {
-        if self.extra.slide.take().is_some() {
+        if let Some(slide) = self.extra.slide.take() {
             KillTimer(self.h, TIMER);
-            // Persist only the final preference, off the animation path.
-            self.save();
+            // Do not block the last visible frame on FlushFileBuffers.
+            // A regular settings save supersedes this pending write.
+            self.extra.pending_rail = Some(PendingRail {
+                due: Instant::now() + IDLE,
+                artwork: if slide.preparing {
+                    None
+                } else {
+                    slide.signature.zip(slide.artwork)
+                },
+            });
         }
     }
     pub(super) unsafe fn sidebar_tick(&mut self, now: Instant) {

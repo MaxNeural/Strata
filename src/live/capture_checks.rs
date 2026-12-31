@@ -6,22 +6,32 @@ use super::*;
 // the end of a measurement; it never schedules an observation.
 unsafe fn pump(app: Box<App>, millis: u32) -> (Box<App>, usize) {
     let h = app.h;
-    let wakes = std::cell::Cell::new(0usize);
+    let begin = Instant::now();
+    let mut replies = 0;
+    let mut first = None;
+    let mut wakes = 0;
     assert_ne!(SetTimer(h, 77, millis, None), 0);
     let mut app = dispatch_messages(app, |msg| {
+        if msg.hwnd == h && msg.message == BADGE {
+            first.get_or_insert_with(|| begin.elapsed().as_millis());
+            replies += 1;
+        }
         if msg.hwnd == h && msg.message == WM_TIMER {
             if msg.wParam == 77 {
                 return false;
             }
             if msg.wParam == 3 {
-                wakes.set(wakes.get() + 1);
+                wakes += 1;
             }
         }
         true
     });
     KillTimer(app.h, 77);
     app.arm_badges();
-    (app, wakes.get())
+    println!(
+        "cadence_ms={millis} timer_wakes={wakes} worker_wakes={replies} first_worker_ms={first:?}"
+    );
+    (app, wakes)
 }
 
 #[test]

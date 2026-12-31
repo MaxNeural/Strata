@@ -131,11 +131,18 @@ impl App {
         let total = self
             .items
             .iter()
+            // A dot is stored with a non-zero sentinel for sorting and
+            // filtering. It is not evidence of a single unread message.
+            .filter(|v| !v.watch.unknown && v.watch.stale.is_none())
             .map(|v| v.unread)
             .fold(0u32, u32::saturating_add);
         let unknown = self.items.iter().any(|v| v.unread != 0 && v.watch.unknown);
         let list = self.unread_list();
-        if !force && self.extra.alerts.total == Some(total) && self.extra.alerts.list == list {
+        if !force
+            && self.extra.alerts.total == Some(total)
+            && self.extra.alerts.unknown == unknown
+            && self.extra.alerts.list == list
+        {
             return;
         }
         if !self.extra.fly.window.is_null() {
@@ -148,15 +155,13 @@ impl App {
         }
         if force || data.total != Some(total) || data.unknown != unknown {
             let old = data.mark;
-            data.mark = if total == 0 {
+            data.mark = if total == 0 && !unknown {
                 null_mut()
-            } else if unknown {
-                mark(0)
             } else {
                 mark(total)
             };
             data.unknown = unknown;
-            data.lit = total > 0;
+            data.lit = total > 0 || unknown;
             data.ticks = 0;
             if data.taskbar.is_none() {
                 if let Ok(tb) =
@@ -167,14 +172,11 @@ impl App {
                     }
                 }
             }
-            let desc = w(&if total == 0 {
-                String::new()
-            } else if unknown {
-                "有新消息，数量待确认".into()
-            } else if total >= 100 {
-                "99+ 条未读消息".into()
-            } else {
-                format!("{} 条未读消息", total)
+            let desc = w(&match (total, unknown) {
+                (0, false) => String::new(),
+                (0, true) => "有新消息，数量待确认".into(),
+                (n, true) => format!("已确认 {n} 条未读，另有新消息"),
+                (n, false) => format!("{n} 条未读消息"),
             });
             if let Some(tb) = &data.taskbar {
                 let _ = tb.SetOverlayIcon(WH(self.h), WI(data.mark), PCWSTR(desc.as_ptr()));
@@ -199,6 +201,45 @@ impl App {
             alerts.lit = !alerts.lit;
             self.notify(NIM_MODIFY);
         }
+    }
+}
+
+#[test]
+fn confirmed_totals_do_not_count_a_dot_and_disable_clears_overlay() {
+    unsafe {
+        let mut app = tests::test_app();
+        let (_first, mut a) = tests::spawn(242);
+        let (_second, mut b) = tests::spawn(243);
+        a.kind = 0;
+        b.kind = 4;
+        app.choose(a);
+        app.choose(b);
+        app.cfg["badge"] = json!(true);
+        app.items[0].unread = 12;
+        app.items[1].unread = 1;
+        app.items[1].watch.unknown = true;
+        app.alerts(false);
+        let mixed = app.extra.alerts.total;
+        app.items[0].unread = 0;
+        app.alerts(false);
+        let only_dot = (
+            app.extra.alerts.total,
+            app.extra.alerts.unknown,
+            !app.extra.alerts.mark.is_null(),
+        );
+        app.action(Action::Unread);
+        let cleared = (
+            app.extra.alerts.total,
+            app.extra.alerts.unknown,
+            app.extra.alerts.mark.is_null(),
+        );
+        assert!(app.restore_all());
+        app.cleanup();
+        DestroyWindow(app.h);
+        assert_eq!(
+            (mixed, only_dot, cleared),
+            (Some(12), (Some(0), true, true), (Some(0), false, true))
+        );
     }
 }
 

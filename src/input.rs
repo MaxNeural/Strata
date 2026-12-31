@@ -194,6 +194,10 @@ impl App {
             self.action(Action::Menu(i));
             return true;
         }
+        if self.page == 2 && matches!(k, 33 | 34) {
+            self.scroll_preferences(if k == 33 { -190 } else { 190 });
+            return true;
+        }
         if matches!(self.page, 1 | 3) && matches!(k, 33 | 34) {
             self.action(if k == 33 { Action::Prev } else { Action::Next });
             return true;
@@ -215,11 +219,21 @@ impl App {
             if k == 9 {
                 order.extend([Action::Launch, Action::Filter, Action::Settings]);
                 if self.items.is_empty() {
-                    order.push(if self.list.iter().any(|c| supported(c.kind)) {
-                        Action::Bulk
-                    } else {
-                        Action::Refresh
-                    })
+                    // Only offer the primary action actually shown. In particular,
+                    // a failed or elevated window must not receive a hidden bulk command.
+                    for (_, a) in &self.hits {
+                        if matches!(
+                            a,
+                            Action::Bulk
+                                | Action::Manage
+                                | Action::Platform(_)
+                                | Action::CancelLaunch
+                                | Action::Refresh
+                        ) && !order.contains(a)
+                        {
+                            order.push(*a);
+                        }
+                    }
                 }
             }
         } else {

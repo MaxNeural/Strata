@@ -1,191 +1,32 @@
 //! Compact in-memory glyph bank. Normalization uses the ink bounding box,
 //! not the badge rectangle. No image from a client enters the bank.
-use super::*;
+mod glyph;
+use glyph::{normalize, Glyph};
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy)]
-struct Glyph {
-    value: u32,
-    ratio: f32,
-    height: usize,
-    mask: u128,
-}
-fn normalize(n: u32, w: usize, h: usize, pixel: impl Fn(usize, usize) -> bool) -> Option<Glyph> {
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
-    for y in 0..h {
-        for x in 0..w {
-            if pixel(x, y) {
-                l = l.min(x);
-                r = r.max(x);
-                t = t.min(y);
-                b = b.max(y)
-            }
-        }
-    }
-    if t >= b || r < l {
-        return None;
-    }
-    let (w, h) = (r - l + 1, b - t + 1);
-    let mut mask = 0u128;
-    for i in 0..12 {
-        for j in 0..8 {
-            mask =
-                (mask << 1) | u128::from(pixel(l + (j * 2 + 1) * w / 16, t + (i * 2 + 1) * h / 24));
-        }
-    }
-    Some(Glyph {
-        value: n,
-        ratio: w as f32 / h as f32,
-        height: h,
-        mask,
-    })
-}
-unsafe fn system_templates(bank: &mut Vec<Glyph>) {
-    let dc = CreateCompatibleDC(null_mut());
-    if dc.is_null() {
-        return;
-    }
-    let mut b: BITMAPINFO = zeroed();
-    b.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
-    b.bmiHeader.biWidth = 32;
-    b.bmiHeader.biHeight = -32;
-    b.bmiHeader.biPlanes = 1;
-    b.bmiHeader.biBitCount = 32;
-    let mut bits = null_mut();
-    let bmp = CreateDIBSection(dc, &b, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bmp.is_null() {
-        DeleteDC(dc);
-        return;
-    }
-    let old = SelectObject(dc, bmp);
-    SetTextColor(dc, 0xffffff);
-    SetBkColor(dc, 0);
-    for family in ["Segoe UI", "Arial", "Microsoft YaHei UI"] {
-        for height in 9..=24 {
-            for weight in [400, 600, 700] {
-                let font = CreateFontW(
-                    -height,
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as _,
-                    0,
-                    0,
-                    ANTIALIASED_QUALITY as _,
-                    0,
-                    w(family).as_ptr(),
-                );
-                if font.is_null() {
-                    continue;
-                }
-                let prev = SelectObject(dc, font);
-                for n in 0u32..=10 {
-                    let ch = if n == 10 { 43 } else { 48 + n as u16 };
-                    PatBlt(dc, 0, 0, 32, 32, BLACKNESS);
-                    TextOutW(dc, 2, 2, &ch, 1);
-                    GdiFlush();
-                    let data = std::slice::from_raw_parts(bits as *const u32, 1024);
-                    for threshold in [90u32, 105, 120, 144, 168] {
-                        if let Some(g) =
-                            normalize(n, 24, 26, |x, y| data[y * 32 + x] & 255 > threshold)
-                        {
-                            if !bank.iter().any(|t| {
-                                t.value == n
-                                    && t.mask == g.mask
-                                    && t.height == g.height
-                                    && (t.ratio - g.ratio).abs() < 0.03
-                            }) {
-                                bank.push(g)
-                            }
-                        }
-                    }
-                }
-                SelectObject(dc, prev);
-                DeleteObject(font);
-            }
-        }
-    }
-    // DirectWrite positions glyphs at fractional pixel offsets. Calibrate
-    // isolated digit shapes at whole and half pixel centers on this system.
-    let text = typography::TextCache::default();
-    for size in [10, 11, 12] {
-        for dpi in [96, 120, 144, 168, 192] {
-            for bold in [false, true] {
-                for right in [31, 32] {
-                    let style = typography::Style {
-                        size,
-                        dpi,
-                        bold,
-                        center: true,
-                    };
-                    let r = RECT {
-                        top: 0,
-                        left: 0,
-                        right,
-                        bottom: 32,
-                    };
-                    for n in 0..=10 {
-                        let ch = if n == 10 {
-                            "+".to_owned()
-                        } else {
-                            n.to_string()
-                        };
-                        PatBlt(dc, 0, 0, 32, 32, BLACKNESS);
-                        if !text.draw(dc, r, &ch, style, 0xffffff) {
-                            continue;
-                        }
-                        GdiFlush();
-                        let data = std::slice::from_raw_parts(bits as *const u32, 1024);
-                        for threshold in [112, 140, 166] {
-                            if let Some(g) =
-                                normalize(n, 32, 32, |x, y| data[y * 32 + x] & 255 > threshold)
-                            {
-                                if !bank.iter().any(|t| {
-                                    t.value == n
-                                        && t.mask == g.mask
-                                        && (t.ratio - g.ratio).abs() < 0.03
-                                }) {
-                                    bank.push(g);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-}
 static BANK: OnceLock<Vec<Glyph>> = OnceLock::new();
+const ATLAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/strata-digits.bin"));
 
-// Warm once on one of the existing samplers, after the first observation
-// has been delivered. Other accounts never wait here. No startup worker
-// or glyph bank is created if unread detection is off.
-pub(crate) fn prepare() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static CLAIMED: AtomicBool = AtomicBool::new(false);
-    if BANK.get().is_none() && !CLAIMED.swap(true, Ordering::Relaxed) {
-        let _ = bank();
-    }
-}
+// GDI/DirectWrite calibration runs in build.rs once instead of delaying the
+// first unread signal on every launch. Unpack lazily only for numeric alerts.
 fn bank() -> &'static [Glyph] {
     BANK.get_or_init(|| {
-        let mut bank = Vec::new();
+        let mut bank = Vec::with_capacity(10 + ATLAS.len() / 15);
         for (i, g) in crate::badge::GLYPHS.iter().enumerate() {
             if let Some(t) = normalize(i as u32, 3, 5, |x, y| g[y * 3 + x] == b'1') {
                 bank.push(t)
             }
         }
-        unsafe { system_templates(&mut bank) }
+        for row in ATLAS.as_chunks::<15>().0 {
+            let mut bits = [0; 16];
+            bits[..12].copy_from_slice(&row[3..]);
+            bank.push(Glyph {
+                value: row[0] as u32,
+                ratio: row[1] as f32 / row[2] as f32,
+                height: row[2] as usize,
+                mask: u128::from_le_bytes(bits),
+            });
+        }
         bank
     })
 }
@@ -356,6 +197,14 @@ fn read_ink(ink: &[bool], cw: usize, ch: usize) -> Option<u32> {
 #[test]
 fn number_bank() {
     assert!(bank().len() > 60);
+    assert_eq!(ATLAS.len() % 15, 0);
+    let mut seen = [false; 11];
+    for row in ATLAS.as_chunks::<15>().0 {
+        assert!((1..=32).contains(&row[1]) && (2..=32).contains(&row[2]));
+        assert!(row[3..].iter().any(|&b| b != 0));
+        seen[row[0] as usize] = true;
+    }
+    assert!(seen.into_iter().all(|v| v));
     for d in 0..10 {
         let t = crate::badge::GLYPHS[d];
         assert_eq!(

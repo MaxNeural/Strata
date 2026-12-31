@@ -1,4 +1,6 @@
 use super::*;
+mod accounts_panel;
+mod preferences;
 
 pub(crate) const FOOTER: i32 = 130;
 pub(crate) fn account_capacity(height: i32) -> usize {
@@ -409,7 +411,13 @@ impl Canvas<'_> {
                     }
                 }
                 2 => self.accent,
-                3 => 0xf18c9a,
+                3 => {
+                    if self.fg > 0x888888 {
+                        0xff9eab
+                    } else {
+                        0xb01a36
+                    }
+                }
                 _ => self.fg,
             },
             mode != 0,
@@ -427,7 +435,7 @@ impl Canvas<'_> {
         on: bool,
         muted: u32,
     ) {
-        self.text(title, x, y, 310, 14, self.fg, false);
+        self.text(title, x, y, 310, 14, self.fg, true);
         self.text(sub, x, y + 21, 345, 12, muted, false);
         self.panel(
             x + 354,
@@ -435,7 +443,7 @@ impl Canvas<'_> {
             38,
             23,
             12,
-            if on { self.accent } else { 0x757575 },
+            if on { self.accent } else { 0x78848a },
         );
         self.panel(
             x + 357 + if on { 15 } else { 0 },
@@ -443,7 +451,11 @@ impl Canvas<'_> {
             17,
             17,
             9,
-            if on { self.side } else { 0xe3e3e3 },
+            if on && self.fg > 0x888888 {
+                0x112b29
+            } else {
+                0xffffff
+            },
         );
         if a != Action::CombineTray {
             self.panel(x, y + 51, 392, 1, 0, self.line);
@@ -501,7 +513,7 @@ impl Canvas<'_> {
 }
 impl App {
     pub unsafe fn dark(&self) -> bool {
-        let mode = self.cfg["theme"].as_u64().unwrap_or(2) % 3;
+        let mode = self.preference("theme").as_u64().unwrap_or(2) % 3;
         mode == 2
             || mode == 0
                 && reg_dword(
@@ -525,9 +537,9 @@ impl App {
         let f = &self.extra.fly;
         let dark = self.dark();
         let (fg, bg, soft, line) = if dark {
-            (0xf4f5f7, 0x262629, 0x3b3d43, 0x414246)
+            (0xf2f6f6, 0x202527, 0x1c4542, 0x343c40)
         } else {
-            (0x222329, 0xffffff, 0xedf2fe, 0xdfe2e9)
+            (0x172629, 0xffffff, 0xdcf3ee, 0xe1e8ea)
         };
         SetBkMode(dc, TRANSPARENT as _);
         let cv = Canvas {
@@ -540,7 +552,7 @@ impl App {
             side: bg,
             line,
             soft,
-            accent: 0x456dda,
+            accent: if dark { 0x76dfcf } else { 0x00756c },
             hover: None,
             hits: vec![],
         };
@@ -580,7 +592,6 @@ impl App {
                 0 if avatar::account(dc, &v.avatar, rect) => {}
                 _ => cv.logo(v.c.kind, 15, y + 8, 28),
             }
-            cv.label(&self.account(i), 52, y, 112, 44, 14, fg, false, false);
             let label = self.amount(i);
             let w = if v.watch.unknown {
                 56
@@ -589,8 +600,14 @@ impl App {
             } else {
                 28
             };
-            cv.panel(221 - w, y + 11, w, 22, 11, 0xd91a42);
-            cv.label(&label, 221 - w, y + 11, w, 22, 12, 0xffffff, true, true);
+            cv.label(&self.account(i), 52, y, 161 - w, 44, 14, fg, true, false);
+            let (fill, ink) = if v.watch.unknown {
+                (soft, cv.accent)
+            } else {
+                (0xc91b40, 0xffffff)
+            };
+            cv.panel(221 - w, y + 11, w, 22, 11, fill);
+            cv.label(&label, 221 - w, y + 11, w, 22, 12, ink, true, true);
         }
     }
     pub unsafe fn paint(&mut self) {
@@ -666,6 +683,32 @@ impl App {
             }
         }
     }
+    pub(super) unsafe fn set_hover(&mut self, next: Option<Action>) {
+        let old = self.hover;
+        if old == next {
+            return;
+        }
+        self.hover = next;
+        // A burst of WM_MOUSEMOVE may cross several accounts before the
+        // next paint. The cache records what was last *presented* so only
+        // those rows, not all intermediate positions, are touched.
+        let row = |v| matches!(v, None | Some(Action::Select(_)));
+        if row(old)
+            && row(next)
+            && self.page == 0
+            && !self.extra.filter
+            && self.extra.drag.is_none()
+            && self.extra.slide.is_none()
+            && !self.extra.motion.active
+            && self.extra.focus.is_none()
+            && self.status.is_empty()
+            && !self.extra.badge_backgrounds.is_empty()
+        {
+            self.queue_badges();
+        } else {
+            self.refresh();
+        }
+    }
     pub unsafe fn paint_badges(&mut self) {
         self.extra.rail_queued = false;
         self.update_title();
@@ -686,6 +729,9 @@ impl App {
         }
     }
     pub(super) unsafe fn paint_part(&mut self, rail_only: bool) {
+        self.paint_on(rail_only, true);
+    }
+    unsafe fn paint_on(&mut self, rail_only: bool, allow_split: bool) {
         use Action::*;
         if IsIconic(self.h) != 0 {
             return;
@@ -712,7 +758,20 @@ impl App {
             .map_or(null_mut(), |a| a.dc);
         let preparing =
             !artwork.is_null() && self.extra.slide.as_ref().is_some_and(|s| s.preparing);
-        let (dc, bmp, old) = if let Some(s) = self.extra.slide.as_ref() {
+        let split = if !rail_only && allow_split {
+            self.split_surface(target, r, d)
+        } else {
+            None
+        };
+        let cached = if rail_only && allow_split {
+            self.retained_rail(r, d)
+        } else {
+            None
+        };
+        let (dc, bmp, old) = if let Some(rail) = split.as_ref().map(motion::Parts::rail).or(cached)
+        {
+            (rail, null_mut(), null_mut())
+        } else if let Some(s) = self.extra.slide.as_ref() {
             debug_assert!(!rail_only);
             (
                 if preparing { artwork } else { s.band.dc },
@@ -737,7 +796,6 @@ impl App {
             (dc, bmp, old)
         };
         SetBkMode(dc, TRANSPARENT as _);
-        let mode = self.cfg["theme"].as_u64().unwrap_or(2) % 3;
         let dark = self
             .extra
             .slide
@@ -745,13 +803,13 @@ impl App {
             .map_or_else(|| self.dark(), |s| s.dark);
         let [fg, muted, bg, side, line, soft, accent, card, outer] = if dark {
             [
-                0xf5f5f5, 0xc5c5c5, 0x1b1b1b, 0x292929, 0x393939, 0x224440, 0x76dfcf, 0x242424,
-                0x101010,
+                0xf2f6f6, 0xb5c1c2, 0x181b1d, 0x262b2e, 0x343c40, 0x1c4542, 0x76dfcf, 0x202527,
+                0x101314,
             ]
         } else {
             [
-                0x222327, 0x616468, 0xffffff, 0xf5f5f6, 0xe3e3e3, 0xdff2ee, 0x007a72, 0xffffff,
-                0xeceef3,
+                0x172629, 0x59676b, 0xffffff, 0xf4f7f8, 0xe1e8ea, 0xdcf3ee, 0x00756c, 0xffffff,
+                0xeaf0f2,
             ]
         };
         let mut cv = Canvas {
@@ -782,71 +840,81 @@ impl App {
         let title_bg = self.caption_background(bg);
         let frame_bg = if self.page == 0 { title_bg } else { bg };
         if !rail_only {
-            // Between the two rounded ends each row of the empty panel
-            // is identical. Shade a short strip once, then extend only its
-            // flat middle. Icons, avatars and glyphs are drawn afterwards.
-            let panel_height = if self.extra.slide.is_some() {
-                height.min(88)
+            if preparing {
+                // This offscreen layer is sampled only at the avatar and
+                // glyph locations. Shadows and controls stay on the live band.
+                cv.panel(0, 0, sw + 2, height + 2, 0, rail_bg);
             } else {
-                height
-            };
-            let bottom = if panel_height == height {
-                r.bottom
-            } else {
-                panel_height * d / 96
-            };
-            let content = RECT {
-                left: sw * d / 96,
-                bottom,
-                ..r
-            };
-            cv.panel(0, 0, width + 2, panel_height + 2, 0, outer);
-            if !shapes::rounded(dc, content, 14 * d / 96, frame_bg, 255) {
-                cv.panel(sw, 0, width - sw + 1, panel_height + 1, 14, frame_bg);
-            }
-            let side_corner = sidebar::between(sw, 24, 16);
-            for k in (1..=6).rev() {
-                shapes::rounded(
-                    dc,
-                    cv.rect(12 - k, 13 - k, sw - 24 + 2 * k, panel_height - 24 + 2 * k),
-                    (side_corner + k) * d / 96,
-                    if dark { 0x030303 } else { 0x384775 },
-                    if dark { 11 } else { 4 },
-                );
-            }
-            cv.panel(12, 12, sw - 24, panel_height - 24, side_corner, rail_bg);
-            if let Some(slide) = &self.extra.slide {
-                let half = bottom / 2;
-                let end = r.bottom - (bottom - half);
-                if bottom < r.bottom
-                    && (BitBlt(
-                        dc,
-                        0,
-                        end,
-                        slide.band_width,
-                        bottom - half,
-                        dc,
-                        0,
-                        half,
-                        SRCCOPY,
-                    ) == 0
-                        || StretchBlt(
-                            dc,
-                            0,
-                            half,
-                            slide.band_width,
-                            end - half,
-                            dc,
-                            0,
-                            half - 1,
-                            slide.band_width,
-                            1,
-                            SRCCOPY,
-                        ) == 0)
+                // Between the two rounded ends each row of the empty panel
+                // is identical. Shade a short strip once, then extend only its
+                // flat middle. Icons, avatars and glyphs are drawn afterwards.
+                let panel_height = if self.extra.slide.is_some()
+                    || (split.is_some() && height * d / 96 == r.bottom && d % 96 == 0)
                 {
-                    ReleaseDC(self.h, target);
-                    self.layout(false);
-                    return;
+                    height.min(88)
+                } else {
+                    height
+                };
+                let bottom = if panel_height == height {
+                    r.bottom
+                } else {
+                    panel_height * d / 96
+                };
+                let content = RECT {
+                    left: sw * d / 96,
+                    bottom,
+                    ..r
+                };
+                cv.panel(0, 0, width + 2, panel_height + 2, 0, outer);
+                if split.is_none() && !shapes::rounded(dc, content, 14 * d / 96, frame_bg, 255) {
+                    cv.panel(sw, 0, width - sw + 1, panel_height + 1, 14, frame_bg);
+                }
+                let side_corner = sidebar::between(sw, 24, 16);
+                for k in (1..=6).rev() {
+                    shapes::rounded(
+                        dc,
+                        cv.rect(12 - k, 13 - k, sw - 24 + 2 * k, panel_height - 24 + 2 * k),
+                        (side_corner + k) * d / 96,
+                        if dark { 0x030303 } else { 0x384775 },
+                        if dark { 11 } else { 4 },
+                    );
+                }
+                cv.panel(12, 12, sw - 24, panel_height - 24, side_corner, rail_bg);
+                if let Some(band_width) = self
+                    .extra
+                    .slide
+                    .as_ref()
+                    .map(|s| s.band_width)
+                    .or_else(|| split.as_ref().map(|_| sw * d / 96))
+                {
+                    let half = bottom / 2;
+                    let end = r.bottom - (bottom - half);
+                    if bottom < r.bottom
+                        && (BitBlt(dc, 0, end, band_width, bottom - half, dc, 0, half, SRCCOPY)
+                            == 0
+                            || StretchBlt(
+                                dc,
+                                0,
+                                half,
+                                band_width,
+                                end - half,
+                                dc,
+                                0,
+                                half - 1,
+                                band_width,
+                                1,
+                                SRCCOPY,
+                            ) == 0)
+                    {
+                        ReleaseDC(self.h, target);
+                        if split.is_some() {
+                            drop(split);
+                            self.paint_on(false, false);
+                        } else {
+                            self.layout(false);
+                        }
+                        return;
+                    }
                 }
             }
             cv.rail_text(sw, "我的账号", 32, 31, 122, 16, fg, rail_bg, false);
@@ -915,9 +983,22 @@ impl App {
             && visible.len() == self.extra.badge_backgrounds.len()
             && visible.iter().enumerate().all(|(slot, &(i, item))| {
                 let saved = &self.extra.badge_backgrounds[slot];
-                saved.key == make_key(slot, i, item)
-                    && (saved.last == visible_badge(item) || saved.restore(dc))
+                let next = make_key(slot, i, item);
+                if saved.key.hover != next.hover && cached.is_some() {
+                    return BadgeKey {
+                        hover: next.hover,
+                        ..saved.key
+                    } == next;
+                }
+                saved.key == next && (saved.last == visible_badge(item) || saved.restore(dc))
             });
+        if !patch && cached.is_some() {
+            // A changed row layout needs a new static rail, not a partial
+            // repaint over text, hover targets or the retained footer.
+            ReleaseDC(self.h, target);
+            self.paint_on(false, true);
+            return;
+        }
         if !patch {
             self.extra.badge_backgrounds.clear();
             if rail_only {
@@ -929,7 +1010,8 @@ impl App {
             let key = make_key(slot, i, item);
             let y = key.y;
             let x = sidebar::between(sw, 24, 28);
-            if patch {
+            let hover_change = patch && key.hover != self.extra.badge_backgrounds[slot].key.hover;
+            if patch && !hover_change {
                 let saved = &mut self.extra.badge_backgrounds[slot];
                 let value = visible_badge(item);
                 if value != saved.last {
@@ -939,12 +1021,20 @@ impl App {
                 }
                 continue;
             }
+            if hover_change {
+                // Erase one complete row plus its antialiased outline, staying
+                // inside the solid part of the rail at every supported DPI.
+                let r = cv.rect(14, y - 1, sw - 28, 62);
+                SetDCBrushColor(dc, rgb(rail_bg));
+                FillRect(dc, &r, GetStockObject(DC_BRUSH) as _);
+                dirty.push(r);
+            }
             let a = Select(i);
             let active = i == self.selected;
             let row_bg = if active {
-                sidebar::tint(sw, rail_bg, line)
+                sidebar::tint(sw, rail_bg, soft)
             } else if self.hover == Some(a) {
-                soft
+                line
             } else {
                 rail_bg
             };
@@ -956,38 +1046,17 @@ impl App {
             let note = &self.cfg["notes"][&self.extra.keys[i]];
             let name = self.account(i);
             if !cv.slide_avatar(x, y, active) {
-                let kind = note["mode"].as_u64().unwrap_or(0);
                 if active {
-                    cv.panel(x - 3, y + 7, 46, 46, 23, accent)
+                    cv.panel(x - 3, y + 7, 46, 46, 23, accent);
+                    cv.panel(x - 1, y + 9, 42, 42, 21, rail_bg);
                 }
-                let custom = kind == 2
-                    && note["path"].as_str().is_some_and(|p| {
-                        self.extra
-                            .local_images
-                            .draw(dc, p, cv.rect(x, y + 10, 40, 40))
-                    });
-                if !custom
-                    && !(kind == 0 && avatar::account(dc, &item.avatar, cv.rect(x, y + 10, 40, 40)))
-                {
-                    let color =
-                        COLORS[note["color"].as_u64().unwrap_or((i + 1) as u64) as usize % 6];
-                    cv.panel(x, y + 10, 40, 40, 20, color);
-                    let tag = if kind == 1 && note["name"].as_str().is_some_and(|s| !s.is_empty()) {
-                        name.chars().take(1).collect()
-                    } else {
-                        format!("{:02}", self.number(i))
-                    };
-                    cv.label(&tag, x, y + 10, 40, 40, 15, 0xffffff, true, true);
-                }
-                cv.panel(
-                    x + 25,
-                    y + 34,
-                    18,
-                    18,
-                    9,
-                    if dark { side } else { 0xffffff },
+                self.account_artwork(
+                    &cv,
+                    i,
+                    note,
+                    note["name"].as_str().unwrap_or(""),
+                    (x + 20, y + 30),
                 );
-                cv.logo(item.c.kind, x + 26, y + 35, 16);
             }
             let stale = item.watch.stale;
             if cacheable {
@@ -997,7 +1066,16 @@ impl App {
                     key,
                     visible_badge(item),
                 ) {
-                    self.extra.badge_backgrounds.push(saved);
+                    if hover_change {
+                        self.extra.badge_backgrounds[slot] = saved;
+                    } else {
+                        self.extra.badge_backgrounds.push(saved);
+                    }
+                } else if hover_change {
+                    self.extra.badge_backgrounds.clear();
+                    ReleaseDC(self.h, target);
+                    self.refresh();
+                    return;
                 }
             }
             if !preparing {
@@ -1075,9 +1153,11 @@ impl App {
                     break;
                 }
             }
-            SelectObject(dc, old);
-            DeleteObject(bmp);
-            DeleteDC(dc);
+            if cached.is_none() {
+                SelectObject(dc, old);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+            }
             ReleaseDC(self.h, target);
             return;
         }
@@ -1104,15 +1184,17 @@ impl App {
         if self.hover == Some(Launch) && self.page == 0 {
             cv.panel(18, y + 3, sw - 36, 54, if compact { 27 } else { 13 }, soft)
         }
-        shapes::ring(dc, cv.rect(xx + 1, y + 11, 38, 38), d, 0x929399);
-        shapes::stroke(
-            dc,
-            (xx + 20, y + 30),
-            d,
-            muted,
-            1.6,
-            &[&[(-6, 0), (6, 0)], &[(0, -6), (0, 6)]],
-        );
+        if !preparing {
+            shapes::ring(dc, cv.rect(xx + 1, y + 11, 38, 38), d, 0x929399);
+            shapes::stroke(
+                dc,
+                (xx + 20, y + 30),
+                d,
+                muted,
+                1.6,
+                &[&[(-6, 0), (6, 0)], &[(0, -6), (0, 6)]],
+            );
+        }
         if !compact {
             cv.rail_text(sw, "添加账号", 78, y + 17, 110, 14, muted, rail_bg, false)
         }
@@ -1141,20 +1223,22 @@ impl App {
                 fg
             };
             let center = sidebar::between(sw, 44, 46);
-            if i == 0 {
-                shapes::stroke(
-                    dc,
-                    (center, y + 22),
-                    d,
-                    c,
-                    1.5,
-                    &[
-                        &[(-8, -6), (8, -6), (8, 6), (-8, 6), (-8, -6)],
-                        &[(-7, -5), (0, 1), (7, -5)],
-                    ],
-                )
-            } else {
-                shapes::gear(dc, (center, y + 22), d, c);
+            if !preparing {
+                if i == 0 {
+                    shapes::stroke(
+                        dc,
+                        (center, y + 22),
+                        d,
+                        c,
+                        1.5,
+                        &[
+                            &[(-8, -6), (8, -6), (8, 6), (-8, 6), (-8, -6)],
+                            &[(-7, -5), (0, 1), (7, -5)],
+                        ],
+                    )
+                } else {
+                    shapes::gear(dc, (center, y + 22), d, c);
+                }
             }
             if !compact {
                 cv.rail_text(
@@ -1175,13 +1259,36 @@ impl App {
             }
             cv.hit(*a, 14, y, sw - 28, 44)
         }
+        if preparing {
+            ReleaseDC(self.h, target);
+            return;
+        }
         if releases::configured() && self.extra.updates.available() {
             cv.panel(sidebar::between(sw, 52, 98), height - 62, 8, 8, 4, 0xe62b49)
         }
         cv.panel(26, height - 77, sw - 52, 1, 0, line);
+        // Only corners and buttons vary horizontally on the host chrome.
+        // Draw the controls in local strip coordinates but hit-test them
+        // against their original client coordinates at all display scales.
+        let caption_width = if let Some(p) = split.as_ref() {
+            let (edge, bounds) = p.trim();
+            SetDCBrushColor(edge, rgb(outer));
+            if FillRect(edge, &bounds, GetStockObject(DC_BRUSH) as _) == 0
+                || !shapes::rounded(edge, bounds, 14 * d / 96, frame_bg, 255)
+            {
+                ReleaseDC(self.h, target);
+                drop(split);
+                self.paint_on(false, false);
+                return;
+            }
+            cv.dc = edge;
+            width - motion::strip_origin(width)
+        } else {
+            width
+        };
         let cap_height = chrome::BUTTON_HEIGHT;
         for (i, act) in [Min, Max, Close].iter().enumerate() {
-            let x = width - 108 + i as i32 * 36;
+            let x = caption_width - 108 + i as i32 * 36;
             let over = self.hover == Some(*act);
             let is_dark = (title_bg >> 8 & 255) < 128;
             if over {
@@ -1214,50 +1321,12 @@ impl App {
                 Max => &[&[(-5, -5), (-5, 5), (5, 5), (5, -5), (-5, -5)]],
                 _ => &[&[(-5, -5), (5, 5)], &[(-5, 5), (5, -5)]],
             };
-            shapes::stroke(dc, (x + 18, cap_height / 2), d, col, 1.15, path);
-            cv.hit(*act, x, 0, 36, cap_height);
+            shapes::stroke(cv.dc, (x + 18, cap_height / 2), d, col, 1.15, path);
+            cv.hit(*act, width - 108 + i as i32 * 36, 0, 36, cap_height);
         }
+        cv.dc = dc;
         if self.items.is_empty() && self.page == 0 {
-            let cx = (width + sw) / 2;
-            let cy = height / 2;
-            cv.label(
-                "添加第一个窗口",
-                cx - 230,
-                cy - 104,
-                460,
-                48,
-                30,
-                fg,
-                true,
-                true,
-            );
-            cv.label(
-                "选择微信、企业微信或钉钉，集中管理已登录的窗口。",
-                cx - 252,
-                cy - 49,
-                504,
-                30,
-                14,
-                muted,
-                false,
-                true,
-            );
-            let count = self.list.iter().filter(|c| c.kind < 5).count();
-            if count > 0 {
-                cv.btn(
-                    Bulk,
-                    &format!("一键接入 ({count})"),
-                    cx - 144,
-                    cy + 9,
-                    138,
-                    40,
-                    1,
-                );
-                cv.btn(Launch, "＋  添加账号", cx + 6, cy + 9, 138, 40, 0);
-            } else {
-                cv.btn(Launch, "＋  添加账号", cx - 69, cy + 9, 138, 40, 1);
-                cv.btn(Refresh, "重新查找窗口", cx - 66, cy + 63, 132, 34, 2);
-            }
+            self.welcome(&mut cv, (width + sw) / 2, height / 2, muted);
         }
         if self.page != 0 {
             cv.hits.clear();
@@ -1302,13 +1371,18 @@ impl App {
                 }
                 cv.panel(x - 1, y - 1, ww + 2, hh + 2, 11, line);
             }
-            cv.panel(x, y, ww, hh, 10, card);
+            cv.panel(x, y, ww, hh, if self.page == 4 { 10 } else { 16 }, card);
             cv.hit(Inert, x, y, ww, hh);
             let l = x + 24;
             let b = y + hh;
             if self.page != 4 {
                 cv.text(
-                    ["", "窗口管理", "设置", "添加账号", "", "修改备注与标识"][self.page as usize],
+                    match (self.page, self.extra.tab) {
+                        (2, 1) => "窗口行为",
+                        (2, 2) => "关于 Strata",
+                        _ => ["", "窗口管理", "设置", "添加账号", "", "修改备注与标识"]
+                            [self.page as usize],
+                    },
                     l,
                     y + 21,
                     240,
@@ -1319,249 +1393,7 @@ impl App {
                 cv.btn(Back, "×", x + ww - 56, y + 17, 32, 32, 4)
             }
             match self.page {
-                2 => {
-                    cv.panel(l, y + 62, 392, 36, 11, side);
-                    for (i, t) in ["通用", "窗口与键位", "关于"].iter().enumerate() {
-                        let xx = l + 4 + i as i32 * 128;
-                        if self.extra.tab == i as u8 {
-                            cv.panel(xx, y + 65, 128, 30, 9, soft)
-                        }
-                        cv.label(t, xx, y + 65, 128, 30, 14, fg, false, true);
-                        cv.hit(Tab(i as u8), xx, y + 65, 128, 30)
-                    }
-                    match self.extra.tab {
-                        0 => {
-                            cv.text("颜色模式", l, y + 113, 220, 14, fg, false);
-                            for (i, t) in ["跟随系统", "浅色", "深色"].iter().enumerate() {
-                                let xx = l + i as i32 * 134;
-                                let chosen = mode == i as u64;
-                                cv.panel(
-                                    xx,
-                                    y + 144,
-                                    124,
-                                    68,
-                                    14,
-                                    if chosen { accent } else { side },
-                                );
-                                if chosen {
-                                    cv.panel(xx + 1, y + 145, 122, 66, 13, soft)
-                                }
-                                let c = if chosen { accent } else { fg };
-                                if i == 0 {
-                                    shapes::stroke(
-                                        dc,
-                                        (xx + 62, y + 163),
-                                        d,
-                                        c,
-                                        1.4,
-                                        &[
-                                            &[(-8, -6), (8, -6), (8, 5), (-8, 5), (-8, -6)],
-                                            &[(0, 5), (0, 8)],
-                                            &[(-4, 8), (4, 8)],
-                                        ],
-                                    );
-                                } else {
-                                    cv.label(
-                                        if i == 1 { "☼" } else { "☾" },
-                                        xx,
-                                        y + 151,
-                                        124,
-                                        24,
-                                        20,
-                                        c,
-                                        false,
-                                        true,
-                                    );
-                                }
-                                cv.label(t, xx, y + 178, 124, 29, 14, c, false, true);
-                                cv.hit(Theme(i as u8), xx, y + 144, 124, 68)
-                            }
-                            cv.row(
-                                l,
-                                y + 238,
-                                "展开账号侧栏",
-                                "显示备注、平台与窗口状态",
-                                Collapse,
-                                !compact,
-                                muted,
-                            );
-                            cv.row(
-                                l,
-                                y + 296,
-                                "开机自动启动",
-                                "登录 Windows 时自动打开 Strata",
-                                Startup,
-                                self.on("startup"),
-                                muted,
-                            );
-                            cv.row(
-                                l,
-                                y + 351,
-                                "未读消息检测",
-                                "在本机识别客户端角标",
-                                Unread,
-                                self.on("badge"),
-                                muted,
-                            );
-                        }
-                        1 => {
-                            cv.row(
-                                l,
-                                y + 115,
-                                "启动时自动接入候选窗口",
-                                "打开或开机自启时一次性接入已有应用窗口",
-                                Auto,
-                                self.on("auto"),
-                                muted,
-                            );
-                            cv.row(
-                                l,
-                                y + 174,
-                                "屏蔽客户端 Esc 键",
-                                "输入法开启时放行，关闭后误按可能收起窗口",
-                                Guard,
-                                self.on("guard"),
-                                muted,
-                            );
-                            cv.text("显示 / 隐藏快捷键", l, y + 233, 220, 14, fg, false);
-                            cv.text(
-                                if self.extra.record {
-                                    "退格清除，Esc 取消"
-                                } else {
-                                    "任意界面一键呼出或收起至托盘"
-                                },
-                                l,
-                                y + 255,
-                                223,
-                                12,
-                                muted,
-                                false,
-                            );
-                            cv.btn(Hotkey, &self.hot_label(), l + 200, y + 242, 158, 30, 0);
-                            cv.btn(ClearKey, "×", l + 362, y + 242, 30, 30, 0);
-                            cv.panel(l, y + 284, 392, 1, 0, line);
-                            cv.row(
-                                l,
-                                y + 292,
-                                "关闭时收至托盘",
-                                "关闭主窗口后保持客户端接入",
-                                HideClose,
-                                self.on("hide"),
-                                muted,
-                            );
-                            cv.row(
-                                l,
-                                y + 351,
-                                "合并托盘图标",
-                                "接入后隐藏可恢复的客户端图标",
-                                CombineTray,
-                                self.on("combine_tray"),
-                                muted,
-                            );
-                        }
-                        _ => {
-                            cv.panel(l, y + 116, 392, 82, 14, side);
-                            let brand = cv.rect(l + 16, y + 137, 40, 40);
-                            let icon_shown = !self.icon.is_null()
-                                && DrawIconEx(
-                                    dc,
-                                    brand.left,
-                                    brand.top,
-                                    self.icon,
-                                    brand.right - brand.left,
-                                    brand.bottom - brand.top,
-                                    0,
-                                    null_mut(),
-                                    DI_NORMAL,
-                                ) != 0;
-                            let start = l + if icon_shown { 68 } else { 16 };
-                            cv.text(
-                                concat!("Strata v", env!("CARGO_PKG_VERSION")),
-                                start,
-                                y + 133,
-                                224,
-                                17,
-                                fg,
-                                true,
-                            );
-                            cv.text("Windows x64", start, y + 156, 222, 12, muted, false);
-                            cv.panel(l + 314, y + 143, 62, 28, 14, soft);
-                            cv.label("正式版", l + 314, y + 143, 62, 28, 13, accent, true, true);
-
-                            let updates = &self.extra.updates;
-                            if releases::configured() {
-                                cv.row(
-                                    l,
-                                    y + 206,
-                                    "自动检查更新",
-                                    "启动 30 秒后检查，之后每小时检查一次",
-                                    Updates,
-                                    self.on("updates"),
-                                    muted,
-                                );
-                                let again = !updates.running() && updates.available();
-                                let detail = if updates.message.is_empty() {
-                                    "检查 Strata 新版本"
-                                } else {
-                                    &updates.message
-                                };
-                                cv.text(
-                                    detail,
-                                    l,
-                                    y + 269,
-                                    if again { 192 } else { 286 },
-                                    13,
-                                    muted,
-                                    false,
-                                );
-                                if again {
-                                    cv.btn(Recheck, "重新检查", l + 196, y + 267, 90, 30, 4)
-                                }
-                                cv.btn(Check, updates.label(), l + 292, y + 267, 100, 30, 1);
-                                cv.btn(LocalUpdate, "本地升级", l + 292, y + 318, 100, 30, 2);
-                                cv.panel(l, y + 309, 392, 1, 0, line);
-                            } else {
-                                cv.text("版本更新", l, y + 218, 260, 14, fg, false);
-                                cv.text(
-                                    "升级文件与 .sha256 校验文件需在同一目录",
-                                    l,
-                                    y + 240,
-                                    286,
-                                    12,
-                                    muted,
-                                    false,
-                                );
-                                cv.btn(LocalUpdate, "本地升级", l + 292, y + 225, 100, 32, 1);
-                                cv.panel(l, y + 282, 392, 1, 0, line);
-                                cv.text("设置存储", l, y + 298, 300, 14, fg, false);
-                            }
-                            cv.text(
-                                "设置仅保存在本机，不含聊天内容。",
-                                l,
-                                y + 322,
-                                284,
-                                12,
-                                muted,
-                                false,
-                            );
-                            cv.text(
-                                r"%APPDATA%\Strata\settings.json",
-                                l,
-                                y + 344,
-                                390,
-                                12,
-                                muted,
-                                false,
-                            );
-                        }
-                    }
-                    if self.extra.tab != 0 {
-                        cv.panel(l, y + 404, 392, 1, 0, line);
-                    }
-                    cv.btn(Quit, "退出应用", l, b - 54, 88, 34, 3);
-                    cv.btn(Manage, "窗口管理", l + 96, b - 54, 88, 34, 2);
-                    cv.btn(Back, "完成", l + 300, b - 54, 92, 34, 1);
-                }
+                2 => self.paint_preferences(&mut cv, muted),
 
                 1 | 3 => {
                     let manage = self.page == 1;
@@ -1643,7 +1475,7 @@ impl App {
                                 },
                             );
                             cv.logo(i, xx + 16, yy + 12, 24);
-                            cv.text(s, xx + 50, yy + 11, 130, 14, fg, false);
+                            cv.text(s, xx + 50, yy + 11, 130, 14, fg, true);
                             let count = self.list.iter().filter(|c| c.kind == i).count();
                             let hint = if self
                                 .extra
@@ -1651,6 +1483,10 @@ impl App {
                                 .is_some_and(|(k, t)| k == i && t.elapsed().as_secs() >= 8)
                             {
                                 "重新检测并重试 →".into()
+                            } else if self.extra.wait.is_some_and(|(k, _)| k == i) {
+                                "等待主窗口…".into()
+                            } else if self.extra.retry_launch == Some(i) && count == 0 {
+                                "重试 →".into()
                             } else if count > 1 {
                                 format!("{count} 个窗口 · 选择")
                             } else if count == 1 {
@@ -1665,7 +1501,19 @@ impl App {
                             } else {
                                 "启动或唤醒 →".into()
                             };
-                            cv.text(&hint, xx + 235, yy + 12, 143, 12, muted, false);
+                            cv.text(
+                                &hint,
+                                xx + 235,
+                                yy + 12,
+                                143,
+                                12,
+                                if count > 0 || self.extra.retry_launch == Some(i) {
+                                    accent
+                                } else {
+                                    muted
+                                },
+                                false,
+                            );
                             cv.hit(Platform(i), xx, yy, 384, 48)
                         }
                         cv.panel(l, y + 270, 384, 28, 7, side);
@@ -1678,7 +1526,7 @@ impl App {
                             muted,
                             false,
                         );
-                        cv.text("已发现的独立窗口", l, y + 315, 256, 14, fg, false);
+                        cv.text("已发现的独立窗口", l, y + 315, 256, 14, fg, true);
                         if self.list.iter().any(|c| c.kind < 5) {
                             cv.btn(Bulk, "一键接入", l + 284, y + 312, 100, 32, 2)
                         }
@@ -1733,10 +1581,15 @@ impl App {
                             if manage {
                                 "未发现窗口，可点「刷新列表」或「添加账号」"
                             } else {
-                                "暂无待接入窗口，启动登录后自动接入或点「刷新发现」。"
+                                "暂无独立窗口，登录后可点「刷新发现」。"
                             },
                             l,
-                            start + if manage { 10 } else { 48 },
+                            start
+                                + if manage {
+                                    10
+                                } else {
+                                    ((hh - 470) / 2).clamp(0, 48)
+                                },
                             ww - 48,
                             30,
                             13,
@@ -1762,11 +1615,13 @@ impl App {
                         } else {
                             c.name.clone()
                         };
-                        cv.text(&title, l + 38, top + 3, ww - 219, 14, fg, false);
+                        let info_width = if attached { ww - 162 } else { ww - 222 };
+                        cv.text(&title, l + 38, top + 3, info_width, 14, fg, true);
                         cv.text(
                             &format!(
-                                "{} · {} · PID {}",
+                                "{} · PID {} · {}",
                                 c.platform(),
+                                c.pid,
                                 if attached {
                                     "已接入"
                                 } else if failed {
@@ -1775,14 +1630,21 @@ impl App {
                                     "需管理员"
                                 } else {
                                     "独立窗口"
-                                },
-                                c.pid
+                                }
                             ),
                             l + 38,
                             top + 27,
-                            ww - 196,
+                            info_width,
                             12,
-                            muted,
+                            if admin || failed {
+                                if dark {
+                                    0xffcc80
+                                } else {
+                                    0x935515
+                                }
+                            } else {
+                                muted
+                            },
                             false,
                         );
                         if !attached {
@@ -1794,6 +1656,8 @@ impl App {
                                 "弹出"
                             } else if failed {
                                 "重试"
+                            } else if admin {
+                                "提权"
                             } else {
                                 "接入"
                             },
@@ -1801,7 +1665,7 @@ impl App {
                             top + 13,
                             64,
                             32,
-                            0,
+                            if failed { 1 } else { 0 },
                         );
                         cv.panel(l, top + 59, ww - 48, 1, 0, line)
                     }
@@ -1867,14 +1731,23 @@ impl App {
                 }
                 _ => {
                     cv.text("账号备注", l, y + 60, 300, 14, fg, false);
-                    cv.panel(l, y + 87, 352, 42, 12, accent);
-                    cv.panel(l + 2, y + 89, 348, 38, 11, side);
+                    cv.panel(l, y + 87, 282, 42, 12, accent);
+                    cv.panel(l + 2, y + 89, 278, 38, 11, side);
+                    let draft = self.draft_name();
+                    cv.panel(l + 302, y + 84, 48, 48, 24, soft);
+                    self.account_artwork(
+                        &cv,
+                        self.extra.index,
+                        &self.extra.note,
+                        &draft,
+                        (l + 326, y + 108),
+                    );
                     if self.extra.edit.is_null() {
                         cv.text(
                             self.extra.note["name"].as_str().unwrap_or(""),
                             l + 12,
                             y + 95,
-                            328,
+                            258,
                             15,
                             fg,
                             false,
@@ -1906,7 +1779,12 @@ impl App {
                     }
                     for (i, col) in COLORS.iter().enumerate() {
                         let xx = l + i as i32 * 36;
-                        if i as u64 == self.extra.note["color"].as_u64().unwrap_or(1) {
+                        if i == self.extra.note["color"]
+                            .as_u64()
+                            .unwrap_or((self.extra.index + 1) as u64)
+                            as usize
+                            % COLORS.len()
+                        {
                             cv.panel(xx - 3, y + 220, 30, 30, 15, accent)
                         }
                         cv.panel(xx, y + 223, 24, 24, 12, *col);
@@ -1951,6 +1829,13 @@ impl App {
                             .extra
                             .keys
                             .get(self.extra.index)
+                            .is_some_and(|k| k.starts_with('~'))
+                        {
+                            "账号身份未确认，修改暂时只对本窗口生效"
+                        } else if self
+                            .extra
+                            .keys
+                            .get(self.extra.index)
                             .is_some_and(|k| k.contains('-'))
                         {
                             "按接入顺序记忆，任意界面直达，再按收起"
@@ -1972,7 +1857,7 @@ impl App {
             if !self.status.is_empty() {
                 let message_y = match self.page {
                     1 => y + 54,
-                    2 if self.extra.tab == 0 => y + 211,
+                    2 => b - 94,
                     _ => b - 84,
                 };
                 let available =
@@ -2016,10 +1901,6 @@ impl App {
                 DeleteObject(brush);
             }
         }
-        if preparing {
-            ReleaseDC(self.h, target);
-            return;
-        }
         self.hits = cv.hits;
         if let Some(slide) = self.extra.slide.as_ref() {
             if self.items.is_empty() {
@@ -2031,6 +1912,14 @@ impl App {
             ReleaseDC(self.h, target);
             if !ok {
                 self.layout(false);
+            }
+            return;
+        }
+        if let Some(parts) = split {
+            let ok = self.present_split(parts, target, frame_bg);
+            ReleaseDC(self.h, target);
+            if !ok {
+                self.paint_on(false, false);
             }
             return;
         }

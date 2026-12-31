@@ -209,6 +209,62 @@ impl App {
     }
 }
 
+#[cfg(all(test, feature = "live-check"))]
+#[test]
+#[ignore = "use local verified 0.4.4 and 0.5.0 copies inside a new scratch directory"]
+fn local_package_rollback() {
+    use sha2::{Digest, Sha256};
+    let old_path = PathBuf::from(std::env::var_os("STRATA_PREVIOUS_EXE").unwrap());
+    let new_path = PathBuf::from(std::env::var_os("STRATA_NEXT_EXE").unwrap());
+    let original = read_package(&old_path).unwrap();
+    let candidate = read_package(&new_path).unwrap();
+    let old_hash = format!("{:x}", Sha256::digest(&original));
+    let new_hash = format!("{:x}", Sha256::digest(&candidate));
+    assert_eq!(old_hash, std::env::var("STRATA_PREVIOUS_SHA").unwrap());
+    assert_eq!(new_hash, std::env::var("STRATA_NEXT_SHA").unwrap());
+    let root = std::env::temp_dir().join(format!("strata-package-test-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let exe = root.join("Strata.exe");
+    let sum = root.join("Strata.exe.sha256");
+    let previous = root.join("Strata.old");
+    fs::write(&exe, &original).unwrap();
+    fs::write(&sum, format!("{old_hash}  Strata.exe")).unwrap();
+    let stage = Stage::write(&exe, &candidate).unwrap();
+    unsafe {
+        assert_eq!(product(&exe).unwrap(), "0.4.4");
+        assert_eq!(product(&stage.path).unwrap(), releases::LOCAL);
+        assert_eq!(
+            swap(&exe, &stage.path, &previous, || Err("synthetic failure")),
+            Err("synthetic failure")
+        );
+        assert!(read_package(&exe).unwrap() == original && !previous.exists());
+        swap(&exe, &stage.path, &previous, || {
+            let s = std::process::Command::new(&exe)
+                .arg("--self-test")
+                .status()
+                .map_err(|_| "cannot start")?;
+            s.success().then_some(()).ok_or("self-test failed")
+        })
+        .unwrap();
+        refresh_checksum(&exe, &old_hash, &new_hash);
+        assert!(
+            read_package(&exe).unwrap() == candidate && fs::read(&previous).unwrap() == original
+        );
+        assert_eq!(product(&exe).unwrap(), releases::LOCAL);
+        let selected = root.join("candidate.old");
+        swap(&exe, &previous, &selected, || Ok(())).unwrap();
+        refresh_checksum(&exe, &new_hash, &old_hash);
+        assert!(read_package(&exe).unwrap() == original);
+        assert_eq!(product(&exe).unwrap(), "0.4.4");
+        fs::remove_file(&selected).unwrap();
+    }
+    drop(stage);
+    fs::remove_file(exe).unwrap();
+    fs::remove_file(sum).unwrap();
+    fs::remove_dir(root).unwrap();
+    println!("staged verified binaries old={old_hash} candidate={new_hash} failure_restored=true installed_self_test=true old_checksum_restored=true");
+}
+
 #[test]
 fn stage_and_rollback() {
     unsafe {

@@ -1,54 +1,59 @@
+![Strata · 在一个窗口里切换微信、企业微信和钉钉](./previews/strata-overview.svg)
+
 <p align="center">
-  <img src="./previews/Strata-256.png" width="84" height="84" alt="Strata 双层气泡图标">
+  <strong><a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.0/Strata-0.5.0-win64.zip">下载 Strata v0.5.0 便携版</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/MaxNeural/Strata/releases/latest">最新发行版</a>
+  &nbsp; · &nbsp; <a href="./docs/USAGE.md#升级与回退">从旧版升级</a>
+  &nbsp; · &nbsp; <a href="./docs/PREVIEW.md">界面预览</a>
 </p>
 
-<h1 align="center">Strata</h1>
+**Strata** 是一款为 Windows 11 x64 设计的聊天窗口管理器。比如你同时开着两个微信、一个企业微信和一个钉钉，可以把四个主窗口收到同一条侧栏里。给每个账号起个容易辨认的名字，再为最常用的那个设一个快捷键。
 
-<p align="center">在一个窗口里切换微信、企业微信和钉钉。</p>
-
-<p align="center"><strong>Windows 11 x64</strong> · v0.4.4 · MIT</p>
-
-**[下载 Windows 11 便携版](https://github.com/MaxNeural/Strata/releases/download/v0.4.4/Strata-0.4.4-win64.zip)**　·　[查看最新发行版](https://github.com/MaxNeural/Strata/releases/latest)　·　[提建议或反馈问题](https://github.com/MaxNeural/Strata/issues/new/choose)
+你仍在各自的客户端里登录、打字和收发文件。想把其中一个窗口挪到第二块屏幕上，右键账号，点「弹出窗口」就行。
 
 ## 第一次使用
 
-Strata 目前仅支持 **Windows 11 x64**。请先安装需要使用的聊天客户端，登录和收发消息仍由各客户端完成。
+1. **下载并解压** [Strata-0.5.0-win64.zip](https://github.com/MaxNeural/Strata/releases/download/v0.5.0/Strata-0.5.0-win64.zip) 到固定文件夹。双击 `Strata.exe` 即可运行，无需安装 Rust。
+2. **打开聊天主窗口**。登录已安装的微信、企业微信或钉钉。Strata 默认由你选择接入哪些窗口，登录页、会议和文档会保持独立。
+3. **点「一键接入」** 收纳已找到的主窗口。只想接入一部分，点「选择账号」。之后还可以从左侧「添加账号」。
 
-1. 打开本仓库的 **Releases**，在 **Assets** 下下载 `Strata-0.4.4-win64.zip`。旁边的 `Source code` 是给开发者的源码。
-2. 把整个 ZIP 解压到一个固定文件夹，双击 `Strata.exe`。无需安装 Rust 或编译代码。
-3. 选择「添加账号」，接入已经登录的聊天主窗口。多个窗口可用「一键接入」。按住 Shift 点击平台图标可手动指定客户端程序。
-4. 在左侧切换账号。右键账号可以改备注、设快捷键，也可以选择「弹出」让它恢复为独立窗口。
+> **升级后仍看到旧版？** Strata 同时只运行一个实例。点右上角 × 默认会收至托盘。请在旧版「设置 → 关于 → 本地升级」里选择解压出的新版 `Strata.exe`，保留同目录的 `Strata.exe.sha256`。[查看升级步骤和自启动检查](./docs/USAGE.md#升级与回退)
 
-**如何退出**　点右上角 × 默认会收至托盘。需要完全退出并恢复所有窗口时，请选择「设置 → 退出应用」。
+## 日常怎么用
 
-![Strata 添加账号界面，支持微信、企业微信和钉钉](./previews/add.png)
-
-## 常用功能
-
-| 想做什么 | 操作 |
+| 想做的事 | 操作 |
 | --- | --- |
-| 区分工作和个人账号 | 右键账号，设置备注、颜色、头像和独立呼出快捷键 |
-| 快速找到新消息 | 选择「只看未读」，或将鼠标移到托盘图标查看各账号提醒 |
-| 给聊天区留出空间 | 点击账号栏顶部的收展按钮，在紧凑与展开模式间切换 |
-| 在后台快速呼出窗口 | 在「设置 → 窗口与键位」设置全局显示 / 隐藏快捷键 |
+| 快速分清两个微信 | 右键账号 → 修改备注与标识，选用头像、备注首字或本地图片。拖动账号即可排序。 |
+| 直接打开工作账号 | 在该账号的「呼出快捷键」里录入组合键。全局的「显示 / 隐藏快捷键」在设置首页。 |
+| 看谁有新消息 | 侧栏点「只看未读」，或把鼠标停在托盘图标上。识别到红点但读不到数字时，显示「新消息」。 |
+| 给聊天区多留点空间 | 点击侧栏顶部的收展按钮。可在设置里切换浅色、深色或跟随系统，聊天软件保留自己的主题。 |
+| 把所有窗口还原 | 右键 Strata 托盘图标 → 退出并恢复所有窗口。聊天客户端继续运行。 |
 
-[查看账号设置](./previews/account-settings.png) · [浅色侧栏](./checks/rail-light-044.png) · [深色侧栏](./checks/rail-dark-044.png) · [托盘提醒](./previews/tray-dark.png) · [完整使用说明](./docs/USAGE.md)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./previews/tray-dark.png">
+    <img src="./previews/tray-light.png" width="300" alt="托盘未读浮层示例。工作账号有 17 条未读，个人账号有新消息但数量未知">
+  </picture>
+</p>
+
+## v0.5.0 有哪些变化
+
+- **接入进度看得见。** 首页会区分已发现窗口、等待登录和等待超时。钉钉主窗口还没出现时，可以取消等待或重新尝试。
+- **常用设置放在同一页。** 改完点「完成」保存，也可以取消。快捷键冲突时保留原来的组合。
+- **拖动和缩放少做重复绘制。** 侧栏只重画变化的部分，连续调整大小时合并请求，松手后再对齐客户端。
+
+[完整版本记录](./CHANGELOG.md) · [性能实测与局限](./docs/PERFORMANCE.md) · [使用说明与常见问题](./docs/USAGE.md)
 
 ## 兼容性与隐私
 
-- Strata 用 Rust 和 Windows 原生 API 管理客户端窗口。三个客户端仍独立运行，能同时登录几个账号取决于各客户端。
-- 未读提醒通过客户端已绘制的局部画面、窗口事件和托盘信号判断。客户端更新、缩放比例或免打扰设置都可能影响识别，请以客户端显示为准。
-- Strata 不读取聊天数据库，不保存聊天画面。设置、备注和自定义图片路径保存在本机的 `%APPDATA%\Strata\settings.json`。本页截图使用模拟账号。
-- 此版本未配置在线更新服务。请从本仓库的 [Releases](https://github.com/MaxNeural/Strata/releases) 获取新版。升级前请正常退出 Strata。详见[本地升级说明](./docs/USAGE.md#升级与回退)。
+- 便携包不含聊天客户端。能同时登录几个账号取决于各客户端。未读提醒受版本、窗口布局、缩放和免打扰影响，请以客户端为准。
+- Strata 通过 Windows 原生窗口接口管理窗口，结合可访问性信息、窗口事件、托盘信号和局部像素识别头像与角标。不读取聊天数据库，不保存聊天画面，不代发消息。
+- 设置、账号备注和自定义图片路径保存在 `%APPDATA%\Strata\settings.json`。这个发行包未配置在线更新服务，新版从本仓库的 [Releases](https://github.com/MaxNeural/Strata/releases) 获取。
 
-## 提建议和反馈问题
+## 反馈与开发
 
-欢迎到 [Issues](https://github.com/MaxNeural/Strata/issues) 搜索已有讨论，或点击 [New issue](https://github.com/MaxNeural/Strata/issues/new/choose) 选择「功能建议」或「问题反馈」。反馈问题时，请尽量写明 Strata 版本、客户端版本、屏幕缩放和复现步骤。
+[反馈问题](https://github.com/MaxNeural/Strata/issues/new?template=01-bug.yml) · [提出建议](https://github.com/MaxNeural/Strata/issues/new?template=02-suggestion.yml) · [构建](./docs/BUILDING.md) · [测试](./docs/TESTING.md) · [发布](./docs/RELEASING.md)
 
-**反馈是公开的。** 请遮住截图中的头像、聊天内容、二维码和账号信息。请勿上传个人配置文件。
+反馈会公开。请写明版本、屏幕缩放和复现步骤，遮住头像、账号、聊天内容和二维码，不要上传个人配置文件。
 
-## 开发与许可
-
-开发者可以从[构建与测试](./docs/BUILDING.md)开始，查看[版本记录](./CHANGELOG.md)和[发布说明](./docs/RELEASING.md)。
-
-Strata 采用 [MIT 许可证](./LICENSE)。[第三方依赖](./THIRD-PARTY-NOTICES.txt)保留各自的许可条款。微信、企业微信和钉钉的名称及标识归各自权利人所有。便携包不包含这些客户端。
+项目采用 [MIT 许可证](./LICENSE)。[第三方依赖](./THIRD-PARTY-NOTICES.txt)保留各自的许可条款。微信、企业微信和钉钉的名称及标识归各自权利人所有。

@@ -13,6 +13,31 @@ fn command(p: &Path) -> Vec<u16> {
 pub fn startup_command() -> Option<Vec<u16>> {
     Some(command(&std::env::current_exe().ok()?))
 }
+pub(crate) unsafe fn set_startup(enable: bool) -> bool {
+    let key = w(START_KEY);
+    let name = w(START_NAME);
+    if !enable {
+        // Do not remove a registration which has moved to another installation.
+        if !startup_enabled() {
+            return false;
+        }
+        return matches!(
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()),
+            0 | 2
+        );
+    }
+    let Some(path) = startup_command() else {
+        return false;
+    };
+    RegSetKeyValueW(
+        HKEY_CURRENT_USER,
+        key.as_ptr(),
+        name.as_ptr(),
+        REG_SZ,
+        path.as_ptr() as _,
+        (path.len() * 2) as u32,
+    ) == 0
+}
 unsafe fn startup_enabled() -> bool {
     let Some(expected) = startup_command() else {
         return false;
@@ -170,6 +195,38 @@ pub fn settings() -> (Value, PathBuf) {
     cfg["startup"] = json!(unsafe { startup_enabled() });
     (cfg, path)
 }
+#[cfg(all(test, feature = "live-check"))]
+#[test]
+#[ignore = "read a local settings backup without printing any identifying fields"]
+fn existing_settings_compatibility() {
+    let path = PathBuf::from(std::env::var_os("STRATA_TEST_SETTINGS").unwrap());
+    let previous = parse(&path).expect("valid settings");
+    let mut next = load(&path, None);
+    accounts::sanitize(&mut next);
+    let staged: Value = serde_json::from_slice(&serde_json::to_vec_pretty(&next).unwrap()).unwrap();
+    for key in [
+        "theme",
+        "compact",
+        "auto",
+        "badge",
+        "guard",
+        "hide",
+        "hotkey",
+        "order",
+        "notes",
+        "updates",
+        "combine_tray",
+        "bounds",
+    ] {
+        assert!(
+            previous.get(key) == staged.get(key),
+            "configuration mismatch in {key}"
+        );
+    }
+    assert!(parse(&path).is_some_and(|v| v == previous));
+    println!("settings snapshot compatibility=true account_order=true themes=true notes_and_shortcuts=true source_unchanged=true");
+}
+
 #[test]
 fn approved_migration() {
     let dir = std::env::temp_dir().join(format!("fw-config-{}", std::process::id()));

@@ -98,7 +98,29 @@ pub fn primary(k: usize, cls: &str, title: &str, (width, height): (i32, i32)) ->
                     || c == "wechatmainwndforpc")
         }
         3 => {
+            // DingTalk may reuse StandardFrame_DingTalk for both the main
+            // window and an independent search, sign-in or preferences window.
+            // Match complete title segments so a team like “搜索研发组” still works.
+            let auxiliary = c.contains("search")
+                || t.split(['-', '|', '｜', '–', '—', '·']).any(|s| {
+                    matches!(
+                        s.trim(),
+                        "搜索"
+                            | "全局搜索"
+                            | "设置"
+                            | "偏好设置"
+                            | "登录"
+                            | "钉钉登录"
+                            | "搜索结果"
+                            | "search"
+                            | "global search"
+                            | "preferences"
+                            | "sign in"
+                            | "log in"
+                    )
+                });
             width >= 500
+                && !auxiliary
                 && !has(&[
                     "会议",
                     "文档",
@@ -130,6 +152,36 @@ pub fn primary(k: usize, cls: &str, title: &str, (width, height): (i32, i32)) ->
                 && (known(&["企业微信", "wecom", "wxwork", "wework"]) || t.is_empty())
         }
         _ => false,
+    }
+}
+#[test]
+fn dingtalk_rejects_secondary_surfaces_even_in_main_frame() {
+    for cls in [
+        "StandardFrame_DingTalk",
+        "DingTalkMainWindow",
+        "Chrome_WidgetWin_1",
+    ] {
+        for title in [
+            "钉钉 - 搜索",
+            "钉钉 | 设置",
+            "DingTalk - Search",
+            "钉钉 - 登录",
+            "钉钉 - 偏好设置",
+            "钉钉 - 全局搜索",
+            "DingTalk - Preferences",
+            "钉钉 - 会议",
+        ] {
+            assert!(!primary(3, cls, title, (1190, 835)), "{cls} {title}");
+        }
+        for title in [
+            "钉钉",
+            "钉钉 (12)",
+            "钉钉 - 研发团队",
+            "DingTalk [3]",
+            "钉钉 - 搜索研发组",
+        ] {
+            assert!(primary(3, cls, title, (1190, 835)), "{cls} {title}");
+        }
     }
 }
 #[test]

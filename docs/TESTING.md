@@ -6,6 +6,12 @@
 
 | 本机复测命令 | 范围 |
 |---|---|
+| `.\build.ps1 -ClientCheck 'mounted_checks::acceptance::cycles'` | 模拟窗口切换 100 次、最小化还原 20 次，核对最终边界和弹出后的独立状态 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::acceptance::resize_lifecycle'` | 用响应缓慢的模拟窗口验证尺寸合并、切换和弹出后不再修改尺寸 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::surfaces::paint_budget'` | 在模拟窗口里对照全量与分区绘制、悬停更新、边缘缩放、最小化释放及五档缩放下的画面一致性 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::slide_checks::rail_cache'` | 复查缓存复用、角标更新、失效条件、空闲释放和立刻退出时保存状态 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::displays::switch_screens'` | 在实际显示器间移动模拟窗口。需要具有不同缩放比例的物理显示器 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::displays::real_screens' -Clients weixin,wecom,ding` | 临时接入真实客户端并移动到另一块屏幕，检查混合缩放下的坐标和还原。请先保存工作 |
 | `.\build.ps1 -ClientCheck survey` | 枚举可接入主窗，不读取消息正文 |
 | `.\build.ps1 -ClientCheck motion` | 模拟空窗和三个受控窗口的连续拖动与缩放 |
 | `.\build.ps1 -ClientCheck 'mounted_checks::slide_checks::slide'` | 三个受控窗口的收展帧间隔、位置、尺寸变化次数、反向点击和空窗状态。设置 `$env:STRATA_BENCH_PRIMARY='1'` 和 `$env:STRATA_TRACK_PAINT='1'` 可在主屏可见时检查模拟标记 |
@@ -33,8 +39,22 @@
 | `.\build.ps1 -ClientCheck ding_entry` | 实测钉钉入口，必要时启动已安装的钉钉 |
 | `.\build.ps1 -ClientCheck interactive -Clients weixin,wecom` | 提供约 150 秒的手动输入测试，结束时恢复独立窗口 |
 
+## 验证本地升级
+
+0.5.0 提供一个离线回归测试。在两个新目录里分别解压官方 0.4.4 和本次 0.5.0 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
+
+```powershell
+$env:STRATA_PREVIOUS_EXE = (Resolve-Path -LiteralPath '.\dist\old\Strata.exe').Path
+$env:STRATA_NEXT_EXE = (Resolve-Path -LiteralPath '.\dist\new\Strata.exe').Path
+$env:STRATA_PREVIOUS_SHA = (Get-FileHash -LiteralPath $env:STRATA_PREVIOUS_EXE -Algorithm SHA256).Hash.ToLowerInvariant()
+$env:STRATA_NEXT_SHA = (Get-FileHash -LiteralPath $env:STRATA_NEXT_EXE -Algorithm SHA256).Hash.ToLowerInvariant()
+.\build.ps1 -ClientCheck 'upgrade::local_package_rollback'
+```
+
+[测试代码](../src/upgrade.rs)只在单独的临时目录里替换副本，覆盖模拟启动失败、恢复旧文件、成功升级、自检、更新校验文件和回退。它不会为当前桌面的账号执行升级。需要验证接入恢复时，请另行准备可以中断的测试会话。
+
 ## 本机资源采样
 
 在 64 位 PowerShell 中运行 `.\checks\Measure-Strata.ps1 -Seconds 600`。默认每 2 秒记录一次启动时已存在的 Strata 和客户端进程，结果写到 `checks` 目录的新 CSV。用 `-ProcessIds` 限定本次采样的进程。关注 `sharedMiB`、`privateMiB` 与 `freeCommitMiB`。共享提交量和工作集是不同口径，不能相加当作物理内存占用。
 
-`checks/resources.rs` 是可单独编译的进程资源计数器。在已配置好 Rust 的终端中运行 `rustc .\checks\resources.rs -o .\resources.exe`，再传入进程编号、一个新的 CSV 文件路径和采样秒数。仅在本机使用这些采样结果。
+`checks/resources.rs` 是可单独编译的进程资源计数器。在已配置好 Rust 的终端中运行 `rustc .\checks\resources.rs -o .\resources.exe`，再传入进程编号、一个新的 CSV 文件路径和采样秒数。用 `.\checks\Summarize-Strata.ps1 -InputPath '.\checks\样本文件名.csv'` 可按进程汇总采样结果。请将示例路径替换为实际文件名。原始文件有本机进程号和时间信息，请只在本机使用。

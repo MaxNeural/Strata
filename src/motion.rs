@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const RESIZE_TIMER: usize = 4;
 // Throttle instead of repeatedly restarting a debounce timer. A long drag
 // must converge while the pointer is still down. Release always fits exactly.
-const REFLOW: Duration = Duration::from_millis(64);
+const REFLOW: Duration = Duration::from_millis(44);
 
 pub(super) struct Band {
     pub(super) dc: HDC,
@@ -66,10 +66,20 @@ impl Band {
         (BitBlt(band.dc, 0, 0, w, h, src, x, y, SRCCOPY) != 0).then_some(band)
     }
 }
-struct Parts {
+// The middle of both horizontal strips is a single solid colour.
+// Keep the native-size corners and buttons, stretching only the flat pixel.
+pub(super) fn strip_origin(width_dip: i32) -> i32 {
+    // Moving antialiased GDI+ strokes by a fractional physical pixel
+    // changes their coverage. All supported split scales are quarters.
+    (width_dip - 384) / 4 * 4
+}
+enum Edges {
+    Full(Band, Band),
+    Packed { strip: Band, width: i32 },
+}
+pub(super) struct Parts {
     left: Band,
-    top: Band,
-    bottom: Band,
+    edges: Edges,
     welcome: Option<Band>,
     width: i32,
     height: i32,
@@ -81,9 +91,82 @@ struct Parts {
 #[derive(Default)]
 pub struct Motion {
     parts: Option<Parts>,
+    #[cfg(all(test, feature = "live-check"))]
+    pub full_canvas: bool,
+    #[cfg(all(test, feature = "live-check"))]
+    pub fixture_dpi: Option<i32>,
     pub active: bool,
     pub changed: bool,
     pending: Option<Instant>,
+    previous: Option<(RECT, i32)>,
+}
+// Include the platform icons (-133) and refresh target (+122) in every
+// copy of the welcome panel, including intermediate sidebar frames.
+const WELCOME_HALF_HEIGHT: i32 = 144;
+
+impl Parts {
+    pub(super) fn rail(&self) -> HDC {
+        self.left.dc
+    }
+    pub(super) fn trim(&self) -> (HDC, RECT) {
+        let Edges::Packed { strip, width } = &self.edges else {
+            unreachable!("only a split surface is drawn directly")
+        };
+        (
+            strip.dc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: *width,
+                bottom: 54 * self.dpi / 96 + 18 * self.dpi / 96,
+            },
+        )
+    }
+    fn matches(&self, r: RECT, d: i32, side: i32) -> bool {
+        self.width + self.side == r.right
+            && self.height == r.bottom
+            && self.dpi == d
+            && side == self.side
+    }
+}
+
+// While the origin is fixed, the only moving artwork is the right edge
+// (caption controls) and the bottom band (rail actions and corners). The
+// central area is a stretched flat pixel. BeginPaint still respects every
+// other region invalidated by Windows, such as an uncovered child.
+fn changing_edges(from: RECT, to: RECT, dpi: i32) -> Option<[RECT; 2]> {
+    if from.left != to.left || from.top != to.top || dpi < 96 {
+        return None;
+    }
+    let (w, h) = (to.right - to.left, to.bottom - to.top);
+    let (old_w, old_h) = (from.right - from.left, from.bottom - from.top);
+    if w <= 0 || h <= 0 || old_w <= 0 || old_h <= 0 || (w, h) == (old_w, old_h) {
+        return None;
+    }
+    let left = if w == old_w {
+        w
+    } else {
+        (old_w.min(w) - 190 * dpi / 96).max(0)
+    };
+    let top = if h == old_h {
+        h
+    } else {
+        (old_h.min(h) - (ui::FOOTER + 6) * dpi / 96).max(0)
+    };
+    Some([
+        RECT {
+            left,
+            top: 0,
+            right: w,
+            bottom: top,
+        },
+        RECT {
+            left: 0,
+            top,
+            right: w,
+            bottom: h,
+        },
+    ])
 }
 impl Motion {
     // The welcome card contains only Strata controls, never a chat surface.
@@ -93,7 +176,7 @@ impl Motion {
         if p.dpi != d || p.height != h || p.width + p.side != w {
             return;
         }
-        let (x, y) = (260 * d / 96, 112 * d / 96);
+        let (x, y) = (260 * d / 96, WELCOME_HALF_HEIGHT * d / 96);
         let mid = (side + w) / 2;
         let area = RECT {
             left: (sidebar::NARROW * d / 96 + w) / 2 - x,
@@ -107,18 +190,132 @@ impl Motion {
     }
     pub fn begin(&mut self) {
         self.active = true;
+        self.previous = None;
         self.changed = false;
         self.pending = None;
     }
     pub fn end(&mut self) {
         self.active = false;
+        self.previous = None;
         self.pending = None;
     }
     pub fn invalidate(&mut self) {
         self.parts = None;
     }
+    #[cfg(all(test, feature = "live-check"))]
+    pub(crate) fn test_footprint(&self) -> Option<(bool, usize, usize)> {
+        let p = self.parts.as_ref()?;
+        let top = 54 * p.dpi / 96;
+        let bottom = 18 * p.dpi / 96;
+        let (packed, w) = match p.edges {
+            Edges::Full(_, _) => (false, p.width),
+            Edges::Packed { width, .. } => (true, width),
+        };
+        let stored = (p.height * p.side + w * (top + bottom)) as usize * 4;
+        let transient = if packed {
+            0
+        } else {
+            (p.width + p.side) as usize * p.height as usize * 4
+        };
+        Some((packed, stored, transient))
+    }
+    // Only the controller's own retained bands. This is used solely on
+    // isolated, synthetic fixtures. No window surface is read or saved.
+    #[cfg(all(test, feature = "live-check"))]
+    pub(crate) unsafe fn test_pixels(&self) -> Vec<u32> {
+        let p = self.parts.as_ref().unwrap();
+        let w = p.width + p.side;
+        let h = p.height;
+        let tmp = Band::scratch(p.left.dc, w, h).unwrap();
+        assert!(p.present(tmp.dc, p.width, h));
+        assert_ne!(GdiFlush(), 0);
+        let mut bm: BITMAP = zeroed();
+        assert_ne!(
+            GetObjectW(
+                tmp.bitmap,
+                size_of::<BITMAP>() as _,
+                std::ptr::addr_of_mut!(bm).cast()
+            ),
+            0
+        );
+        assert!(!bm.bmBits.is_null() && bm.bmWidthBytes == 4 * w && bm.bmBitsPixel == 32);
+        std::slice::from_raw_parts(bm.bmBits.cast::<u32>(), (w * h) as usize)
+            .iter()
+            .map(|v| *v & 0xffffff)
+            .collect()
+    }
+    // Compare incremental blits with a whole cached paint on two isolated
+    // memory DCs. Cover growth and shrink in each axis, including odd sizes.
+    #[cfg(all(test, feature = "live-check"))]
+    pub(crate) unsafe fn test_resize_damage(&self) {
+        let p = self.parts.as_ref().unwrap();
+        let (width, height) = (p.width + p.side, p.height);
+        let pitch = width + 67;
+        let frames = [(0, 0), (-37, -53), (41, -53), (41, 35), (-53, 43), (0, 0)];
+        let inc = Band::scratch(p.left.dc, pitch, height + 65).unwrap();
+        let full = Band::scratch(p.left.dc, pitch, height + 65).unwrap();
+        let mut prev = None;
+        for (dx, dy) in frames {
+            let (w, h) = (width + dx, height + dy);
+            let curr = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            assert!(p.present(full.dc, w - p.side, h));
+            if let Some(old) = prev {
+                for r in changing_edges(old, curr, p.dpi).unwrap() {
+                    if r.right <= r.left || r.bottom <= r.top {
+                        continue;
+                    }
+                    let saved = SaveDC(inc.dc);
+                    assert_ne!(saved, 0);
+                    assert!(IntersectClipRect(inc.dc, r.left, r.top, r.right, r.bottom) > 0);
+                    assert!(p.present(inc.dc, w - p.side, h));
+                    assert_ne!(RestoreDC(inc.dc, saved), 0);
+                }
+            } else {
+                assert!(p.present(inc.dc, w - p.side, h));
+            }
+            prev = Some(curr);
+            GdiFlush();
+            let mut a: BITMAP = zeroed();
+            let mut b: BITMAP = zeroed();
+            for (band, bm) in [(&inc, &mut a), (&full, &mut b)] {
+                assert_ne!(
+                    GetObjectW(
+                        band.bitmap,
+                        size_of::<BITMAP>() as _,
+                        std::ptr::from_mut(bm).cast()
+                    ),
+                    0
+                );
+                assert!(!bm.bmBits.is_null() && bm.bmWidthBytes == 4 * pitch && bm.bmHeight >= h);
+            }
+            for y in 0..h {
+                let row = |bm: &BITMAP| {
+                    std::slice::from_raw_parts(
+                        bm.bmBits.cast::<u32>().add((y * pitch) as usize),
+                        w as usize,
+                    )
+                };
+                assert!(
+                    row(&a)
+                        .iter()
+                        .zip(row(&b))
+                        .all(|(va, vb)| (va ^ vb) & 0xffffff == 0),
+                    "partial paint differs at dpi={} w={w} h={h} y={y}",
+                    p.dpi
+                );
+            }
+        }
+    }
     pub unsafe fn update_row(&self, src: HDC, r: RECT) {
         if let Some(p) = &self.parts {
+            if src == p.left.dc {
+                return;
+            }
             BitBlt(
                 p.left.dc,
                 r.left,
@@ -134,6 +331,79 @@ impl Motion {
     }
 }
 impl App {
+    // The primary managed view draws directly into the resize cache. There
+    // is no native-client sized backing bitmap. Use the full canvas for
+    // dialogs, previews, welcome, unsupported dimensions and allocation failure.
+    pub(super) unsafe fn split_surface(&mut self, target: HDC, r: RECT, d: i32) -> Option<Parts> {
+        if self.page != 0
+            || self.extra.drag.is_some()
+            || self.extra.slide.is_some()
+            || self.extra.focus.is_some()
+            || d < 96
+            || d % 24 != 0
+        {
+            return None;
+        }
+        #[cfg(test)]
+        if self.extra.preview.is_some() {
+            return None;
+        }
+        #[cfg(all(test, feature = "live-check"))]
+        if self.extra.motion.full_canvas {
+            return None;
+        }
+        let key = Some(self.items.get(self.selected)?.c.identity());
+        let side = self.side() * d / 96;
+        let width = r.right - side;
+        let height = r.bottom;
+        if width < 550 * d / 96
+            || height < 380 * d / 96
+            || i64::from(side) * i64::from(height) > 4_194_304
+        {
+            return None;
+        }
+        let trim_width = r.right - strip_origin(r.right * 96 / d) * d / 96;
+        if trim_width <= 2 * (190 * d / 96) || trim_width >= width {
+            return None;
+        }
+        if let Some(mut p) = self.extra.motion.parts.take() {
+            if p.matches(r, d, side) && matches!(p.edges, Edges::Packed { .. }) {
+                p.key = key;
+                return Some(p);
+            }
+        }
+        let strip = Band::new(target, trim_width, 54 * d / 96 + 18 * d / 96, false)?;
+        Some(Parts {
+            left: Band::new(target, side, height, false)?,
+            edges: Edges::Packed {
+                strip,
+                width: trim_width,
+            },
+            welcome: None,
+            width,
+            height,
+            dpi: d,
+            side,
+            bg: 0,
+            key,
+        })
+    }
+    pub(super) unsafe fn retained_rail(&self, r: RECT, d: i32) -> Option<HDC> {
+        let p = self.extra.motion.parts.as_ref()?;
+        let side = self.side() * d / 96;
+        (p.matches(r, d, side)
+            && self.items.get(self.selected)?.c.identity() == p.key?
+            && matches!(p.edges, Edges::Packed { .. }))
+        .then_some(p.rail())
+    }
+    pub(super) unsafe fn present_split(&mut self, mut parts: Parts, dst: HDC, bg: u32) -> bool {
+        parts.bg = bg;
+        let ok = parts.present(dst, parts.width, parts.height);
+        if ok {
+            self.extra.motion.parts = Some(parts);
+        }
+        ok
+    }
     pub unsafe fn remember_surface(&mut self, src: HDC, w: i32, h: i32, d: i32, bg: u32) {
         if self.page != 0 || self.extra.drag.is_some() || w < 1 || h < 1 {
             self.extra.motion.invalidate();
@@ -152,15 +422,17 @@ impl App {
         self.extra.motion.parts = (|| {
             Some(Parts {
                 left: Band::copy(src, 0, 0, s, h)?,
-                top: Band::copy(src, s, 0, width, px(54))?,
-                bottom: Band::copy(src, s, h - px(18), width, px(18))?,
+                edges: Edges::Full(
+                    Band::copy(src, s, 0, width, px(54))?,
+                    Band::copy(src, s, h - px(18), width, px(18))?,
+                ),
                 welcome: if key.is_none() {
                     Some(Band::copy(
                         src,
                         s + width / 2 - px(260),
-                        h / 2 - px(112),
+                        h / 2 - px(WELCOME_HALF_HEIGHT),
                         2 * px(260),
-                        2 * px(112),
+                        2 * px(WELCOME_HALF_HEIGHT),
                     )?)
                 } else {
                     None
@@ -193,6 +465,31 @@ impl App {
         {
             self.extra.motion.pending = Some(Instant::now());
         }
+        let dpi = self.dpi();
+        let mut bounds = zeroed();
+        let motion = &mut self.extra.motion;
+        if GetWindowRect(self.h, &mut bounds) != 0 {
+            let prev = motion.previous.replace((bounds, dpi));
+            if let Some((old, scale)) = prev {
+                if scale == dpi
+                    && motion
+                        .parts
+                        .as_ref()
+                        .is_some_and(|p| p.dpi == dpi && p.key.is_some() && p.welcome.is_none())
+                {
+                    if let Some(edges) = changing_edges(old, bounds, dpi) {
+                        for r in edges {
+                            if r.right > r.left && r.bottom > r.top {
+                                InvalidateRect(self.h, &r, 0);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        } else {
+            motion.previous = None;
+        }
         InvalidateRect(self.h, null(), 0);
     }
     pub unsafe fn finish_pending_size(&mut self) {
@@ -221,9 +518,10 @@ impl App {
         rect.left = self.side() * d / 96;
         if let Some(client) = self.items.get_mut(self.selected) {
             rect.top = chrome::frame_top(client.c.kind, d);
-            client.layout(rect, true);
+            client.live_size(rect);
         }
-        InvalidateRect(self.h, null(), 0);
+        rect.top = 0;
+        InvalidateRect(self.h, &rect, 0);
     }
     pub unsafe fn paint_motion(&self, dc: HDC) -> bool {
         if !self.extra.motion.active || self.page != 0 || dc.is_null() {
@@ -244,6 +542,13 @@ impl App {
         {
             return false;
         }
+        p.present(dc, w, h)
+    }
+}
+impl Parts {
+    unsafe fn present(&self, dc: HDC, w: i32, h: i32) -> bool {
+        let p = self;
+        let px = |v: i32| v * p.dpi / 96;
         let (s, top, base) = (p.side, px(54), px(18));
         // Pin the account stack at the top and the two actions at the
         // bottom. Extend only the solid space between them.
@@ -287,8 +592,15 @@ impl App {
         // Only stretch an empty part of the title, keeping the native-size
         // window buttons aligned to the right edge at every intermediate size.
         let edge = px(190);
-        for (strip, y, n) in [(&p.top, 0, top), (&p.bottom, h - base, base)] {
-            ok &= BitBlt(dc, s, y, edge, n, strip.dc, 0, 0, SRCCOPY) != 0;
+        let borders = match &p.edges {
+            Edges::Full(a, b) => [(a, 0, p.width, 0, top), (b, 0, p.width, h - base, base)],
+            Edges::Packed { strip, width } => [
+                (strip, 0, *width, 0, top),
+                (strip, top, *width, h - base, base),
+            ],
+        };
+        for (strip, src_y, strip_width, y, n) in borders {
+            ok &= BitBlt(dc, s, y, edge, n, strip.dc, 0, src_y, SRCCOPY) != 0;
             ok &= StretchBlt(
                 dc,
                 s + edge,
@@ -297,7 +609,7 @@ impl App {
                 n,
                 strip.dc,
                 edge,
-                0,
+                src_y,
                 1,
                 n,
                 SRCCOPY,
@@ -309,8 +621,8 @@ impl App {
                 edge,
                 n,
                 strip.dc,
-                p.width - edge,
-                0,
+                strip_width - edge,
+                src_y,
                 SRCCOPY,
             ) != 0;
         }
@@ -318,9 +630,9 @@ impl App {
             ok &= BitBlt(
                 dc,
                 s + w / 2 - px(260),
-                h / 2 - px(112),
+                h / 2 - px(WELCOME_HALF_HEIGHT),
                 2 * px(260),
-                2 * px(112),
+                2 * px(WELCOME_HALF_HEIGHT),
                 card.dc,
                 0,
                 0,

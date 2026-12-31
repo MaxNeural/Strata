@@ -81,7 +81,7 @@ impl App {
                         .any(|(key, v)| key != id && code(&v["key"]) == k)
                 }))
     }
-    pub unsafe fn bind(&mut self, id: &str, k: u32) -> bool {
+    pub(crate) unsafe fn try_shortcut(&mut self, id: &str, k: u32) -> bool {
         if self.conflict(id, k) {
             self.status = "与其他账号或显示快捷键冲突".into();
             return false;
@@ -96,10 +96,22 @@ impl App {
             self.status = format!("{} 注册失败（{err}），请更换组合键", label(k));
             return false;
         }
+        true
+    }
+    pub(crate) unsafe fn finish_shortcut(&mut self, id: &str, k: u32) {
+        if self.extra.bindings.0.get(id) == Some(&k) {
+            return;
+        }
         self.release_key(id);
         if k != 0 {
             self.extra.bindings.0.insert(id.into(), k);
         }
+    }
+    pub unsafe fn bind(&mut self, id: &str, k: u32) -> bool {
+        if !self.try_shortcut(id, k) {
+            return false;
+        }
+        self.finish_shortcut(id, k);
         true
     }
     pub unsafe fn record_key(&mut self, k: u32) {
@@ -111,6 +123,8 @@ impl App {
             } else {
                 self.extra.note["key"] = json!(k)
             }
+        } else if self.page == 2 {
+            self.stage_key(k);
         } else if self.bind("", k) {
             let old = self.cfg.clone();
             self.cfg["hotkey"] = json!(k);
@@ -175,7 +189,7 @@ impl App {
         label(if self.page == 5 {
             code(&self.extra.note["key"])
         } else {
-            code(&self.cfg["hotkey"])
+            code(self.preference("hotkey"))
         })
     }
 }

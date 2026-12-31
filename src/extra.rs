@@ -18,6 +18,7 @@ pub struct Extra {
     pub verify_badges: bool,
     pub motion: motion::Motion,
     pub slide: Option<sidebar::Slide>,
+    pub pending_rail: Option<sidebar::PendingRail>,
     pub badge_backgrounds: Vec<ui::BadgeBackground>,
     pub last_outline: Option<(i32, i32, i32)>,
     pub route: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -36,12 +37,15 @@ pub struct Extra {
     pub paths: [String; 5],
     pub surface: dialog::Surface,
     pub tab: u8,
+    pub settings_scroll: i32,
+    pub pending_settings: std::collections::BTreeMap<&'static str, Value>,
     pub filter: bool,
     pub record: bool,
     pub keys: Vec<String>,
     pub menu: (i32, i32),
     pub index: usize,
     pub wait: Option<(usize, Instant)>,
+    pub retry_launch: Option<usize>,
     pub last_launch_scan: Option<Instant>,
     pub wake_tried: bool,
     pub ding_background: bool,
@@ -175,7 +179,7 @@ impl App {
                     1,
                     1,
                     self.h,
-                    null_mut(),
+                    NOTE_FIELD as _,
                     null_mut(),
                     null(),
                 );
@@ -226,7 +230,7 @@ impl App {
                 self.extra.edit,
                 (width / 2 - 164) * d / 96,
                 (height / 2 - 132) * d / 96,
-                328 * d / 96,
+                258 * d / 96,
                 24 * d / 96,
                 1,
             );
@@ -237,6 +241,7 @@ impl App {
     }
     pub unsafe fn cleanup(&mut self) {
         self.stop_sidebar();
+        self.settle_rail(true);
         self.extra.icons_state.reset();
         self.hide_tip();
         #[cfg(test)]
@@ -272,11 +277,13 @@ impl App {
             self.extra.last_launch_scan = Some(Instant::now());
             if start.elapsed().as_secs() >= launch::deadline(kind) {
                 self.extra.wait = None;
+                self.extra.retry_launch = Some(kind);
+                self.extra.last_launch_scan = None;
                 self.extra.wake_request = None;
                 self.status = if kind == 3 && self.extra.ding_background {
-                    "钉钉后台未打开主窗，请从托盘退出再点钉钉重试".into()
+                    "请从托盘打开钉钉主窗，再点「重试」".into()
                 } else {
-                    format!("请先登录或打开{}主窗，再点平台重试", APPS[kind].0)
+                    format!("请先登录并打开{}主窗，再点「重试」", APPS[kind].0)
                 };
                 self.refresh();
                 return;
@@ -312,7 +319,7 @@ impl App {
                     }
                     if kind == 3 && start.elapsed().as_secs() >= 8 {
                         self.status = if self.extra.ding_background {
-                            "后台仍无主窗，可从托盘退出钉钉后点重试"
+                            "后台仍无主窗，请双击钉钉托盘图标后重试"
                         } else {
                             "钉钉首次启动可能较慢，出现登录页请完成登录"
                         }
@@ -351,6 +358,22 @@ impl App {
             }
         }
     }
+    // Only read the draft from Strata's own edit. No preview writes to settings.
+    pub(crate) unsafe fn draft_name(&self) -> String {
+        if self.extra.edit.is_null() {
+            return self.extra.note["name"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+        }
+        let mut text = [0u16; 257];
+        let n = GetWindowTextW(self.extra.edit, text.as_mut_ptr(), text.len() as i32);
+        String::from_utf16_lossy(&text[..n.max(0) as usize])
+            .trim()
+            .to_owned()
+    }
+
     pub unsafe fn other(&mut self, a: Action) {
         use Action::*;
         match a {
@@ -362,7 +385,10 @@ impl App {
             Recheck => self.recheck(),
             Check => self.check_action(),
             LocalUpdate => self.local_update(),
-            Tab(t) => self.extra.tab = t,
+            Tab(t) => {
+                self.extra.tab = t;
+                self.extra.settings_scroll = 0;
+            }
             Filter => {
                 self.extra.filter = !self.extra.filter;
                 self.scroll = 0;

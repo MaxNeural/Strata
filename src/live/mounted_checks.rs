@@ -6,11 +6,14 @@ use super::*;
 const STOP: usize = 78;
 const PAINTED: u32 = WM_APP + 208;
 
+mod acceptance;
+mod displays;
 mod slide_checks;
+mod surfaces;
 
 // Run the release message loop until a requested sidebar frame has actually
 // been blitted, or until our deadline. This test never calls poll_clients.
-unsafe fn pump(app: Box<App>, ms: u32, paint: bool) -> Box<App> {
+pub(super) unsafe fn pump(app: Box<App>, ms: u32, paint: bool) -> Box<App> {
     let h = app.h;
     assert_ne!(SetTimer(h, STOP, ms.max(10), None), 0);
     let sent = std::cell::Cell::new(false);
@@ -202,7 +205,7 @@ fn background() {
         let reps = std::env::var("STRATA_BG_REPS")
             .ok()
             .and_then(|x| x.parse::<usize>().ok())
-            .unwrap_or(10)
+            .unwrap_or(16)
             .clamp(1, 50);
         for index in [1, 2, 0] {
             app.action(Action::Select((index + 2) % 3));
@@ -240,7 +243,7 @@ fn background() {
             times.sort_unstable();
             println!("kind={} background_changes={} missed=0 wrong_account=0 median_us={} p95_us={} max_us={} verified_pixels=true",
                 app.items[index].c.kind,times.len(),times[times.len()/2],times[(times.len()*95).div_ceil(100)-1],times.last().unwrap());
-            assert!(times[(times.len() * 95).div_ceil(100) - 1] <= 280000);
+            assert!(times[(times.len() * 95).div_ceil(100) - 1] <= 250000);
             app.cfg["compact"] = json!(true);
         }
         finish(app);
@@ -450,7 +453,7 @@ fn passive() {
                         }
                     }
                     println!(
-                        "ms={} kind={k} parked={parked} badge={on:?} count={count:?}",
+                        "ms={} kind={k} parked={parked} badge={on:?}",
                         start.elapsed().as_millis()
                     );
                     if *last == Some((true, Some(0))) && parked && on == Some(true) {
@@ -566,6 +569,12 @@ fn pointer_drag() {
         assert_eq!(owner.0.id(), pid(c.h));
         // Use the same taskbar-visible style as the deployed application.
         let mut app = make_host_with_style(false, 0);
+        let temp = std::env::temp_dir().join(format!(
+            "Strata-fixture-pointer-{}.json",
+            GetCurrentProcessId()
+        ));
+        assert!(!temp.exists());
+        app.path = temp.clone();
         app.cfg["combine_tray"] = json!(false);
         app.cfg["badge"] = json!(false);
         let h = app.h;
@@ -654,6 +663,7 @@ fn pointer_drag() {
             rect_of(h)
         );
         finish(app);
+        let _ = fs::remove_file(temp);
         assert!(ok);
     }
 }

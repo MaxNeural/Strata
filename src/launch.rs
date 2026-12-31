@@ -308,6 +308,7 @@ impl App {
                 return;
             }
         }
+        self.extra.retry_launch = Some(k);
         self.status = "启动失败，按住 Shift 点击平台可重新选择路径".into()
     }
 }

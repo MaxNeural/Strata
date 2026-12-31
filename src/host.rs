@@ -1,4 +1,5 @@
 use super::*;
+mod resize;
 
 // These IDs are also the namespace of persistent account keys. Values 1 and
 // 2 are retired permanently. Never enumerate the backing table as a picker.
@@ -205,6 +206,10 @@ unsafe fn work_anchor(
     ))
 }
 
+#[cfg(all(test, feature = "live-check"))]
+thread_local! {
+    pub(crate) static RESIZE_COST: std::cell::RefCell<Vec<[u128;4]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 pub struct Hosted {
     pub c: Candidate,
     pub frame: HWND,
@@ -222,6 +227,7 @@ pub struct Hosted {
     last_size: (i32, i32, u32),
     last_origin: (i32, i32),
     last_fit: Option<std::time::Instant>,
+    reflow: Option<resize::Reflow>,
     shown: bool,
     ghosts: Vec<(HWND, String, HWND)>,
     listener: companion::Listener,
@@ -229,9 +235,90 @@ pub struct Hosted {
     pub avatar: Vec<u32>,
 }
 unsafe fn style(h: HWND, key: i32, value: u32) -> bool {
+    // A style transition can already have cleared the extended bits
+    // (notably WS_EX_WINDOWEDGE). Skip a second WM_STYLECHANGING in that case.
+    let matches = || {
+        SetLastError(0);
+        let bits = GetWindowLongW(h, key) as u32;
+        bits == value && (bits != 0 || (GetLastError() == 0 && IsWindow(h) != 0))
+    };
+    if matches() {
+        #[cfg(all(test, feature = "live-check"))]
+        if key == GWL_EXSTYLE && value == 0 && std::env::var_os("STRATA_TEST_STYLES").is_some() {
+            println!("style_skip=already_zero");
+        }
+        return true;
+    }
     SetLastError(0);
-    SetWindowLongW(h, key, value as i32) != 0 || GetLastError() == 0
+    if SetWindowLongW(h, key, value as i32) != 0 {
+        return true;
+    }
+    let error = GetLastError();
+    // A successful write from zero also returns zero. A window procedure
+    // may have set last-error during a synchronous style notification.
+    // Only accept an ambiguous failure if the exact bits were committed.
+    if error == 0 || matches() {
+        return true;
+    }
+    SetLastError(error);
+    false
 }
+#[test]
+fn unchanged_extended_style_does_not_notify_the_client() {
+    // Setting the basic style can implicitly remove WS_EX_WINDOWEDGE.
+    // A redundant write can then return an old style of zero and run native
+    // client handlers which change the calling thread's last error.
+    unsafe extern "system" fn watch(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+        let result = DefWindowProcW(h, m, a, b);
+        if m == WM_STYLECHANGING && a as i32 == GWL_EXSTYLE {
+            SetWindowLongPtrW(h, GWLP_USERDATA, 1);
+            SetLastError(2);
+        }
+        result
+    }
+    unsafe {
+        let name = w("Strata.StyleProbe");
+        let module = GetModuleHandleW(null());
+        let cls = WNDCLASSW {
+            lpfnWndProc: Some(watch),
+            hInstance: module,
+            lpszClassName: name.as_ptr(),
+            ..zeroed()
+        };
+        assert_ne!(RegisterClassW(&cls), 0);
+        let h = CreateWindowExW(
+            0,
+            name.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            120,
+            120,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        assert!(!h.is_null());
+        assert_eq!(GetWindowLongW(h, GWL_EXSTYLE), 0);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        let success = style(h, GWL_EXSTYLE, 0);
+        let notified = GetWindowLongPtrW(h, GWLP_USERDATA) != 0;
+        let changed = style(h, GWL_EXSTYLE, WS_EX_TOOLWINDOW);
+        let actual = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let reset = style(h, GWL_EXSTYLE, 0);
+        DestroyWindow(h);
+        UnregisterClassW(name.as_ptr(), module);
+        assert!(!style(h, GWL_EXSTYLE, 0));
+        println!(
+            "zero_success={success} redundant_notify={notified} changed={changed} reset={reset}"
+        );
+        assert!(success && !notified && changed && reset);
+        assert_eq!(actual & WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW);
+    }
+}
+
 // DingTalk 7 can rescale an oversized normal placement a second time
 // after reparenting. Use the actual screen rect for a normal window. If
 // BOTH dimensions exceed the entire virtual desktop, use the last fitted
@@ -344,6 +431,7 @@ impl Hosted {
             last_size: (0, 0, 0),
             last_origin: (0, 0),
             last_fit: None,
+            reflow: None,
             shown: false,
             ghosts: vec![],
             listener: Default::default(),
@@ -495,6 +583,50 @@ impl Hosted {
         }
     }
     pub unsafe fn layout(&mut self, r: RECT, selected: bool) {
+        self.place_frame(r, selected, false);
+    }
+    pub(super) fn resizing(&self) -> bool {
+        self.reflow.is_some()
+    }
+    unsafe fn finish_resize(&mut self) -> bool {
+        if let Some(work) = &mut self.reflow {
+            if !work.finish() {
+                return false;
+            }
+            self.reflow = None;
+            self.last_fit = None;
+            self.chrome.retry();
+        }
+        true
+    }
+    pub(super) unsafe fn live_size(&mut self, r: RECT) {
+        if let Some(work) = &self.reflow {
+            if work.draining() && !work.finished() {
+                // A second gesture began before the first one settled.
+                // Its next tick or release will consume the newest bounds.
+                return;
+            }
+            if work.finished() {
+                self.finish_resize();
+            }
+        }
+        self.place_frame(r, true, true);
+    }
+    pub(super) unsafe fn release_size(&mut self, r: RECT) {
+        if self.reflow.as_ref().is_some_and(|work| !work.draining()) {
+            self.live_size(r);
+            if let Some(work) = &mut self.reflow {
+                work.drain();
+            }
+        } else {
+            self.layout(r, true);
+        }
+    }
+    unsafe fn place_frame(&mut self, r: RECT, selected: bool, resizing: bool) {
+        let final_fit = !resizing && self.reflow.is_some();
+        if final_fit && !self.finish_resize() {
+            return;
+        }
         if !self.c.valid() || GetParent(self.c.h) != self.frame {
             return;
         }
@@ -515,7 +647,12 @@ impl Hosted {
             && origin == self.last_origin
             && (!active || GetParent(self.frame) == self.main)
         {
-            self.pin(true);
+            // The last child resize can still be in flight even if this
+            // frame already has the requested size. Never wait for a
+            // synchronous pin on the interactive path in that case.
+            if self.reflow.is_none() {
+                self.pin(!final_fit);
+            }
             return;
         }
         if self.shown && !active {
@@ -561,36 +698,80 @@ impl Hosted {
             self.watch.urgent = true;
             self.focus_checks.set(3);
         }
+        // During a same-DPI resize this visible child is already parented,
+        // shown and in the right Z order. Re-applying SWP_FRAMECHANGED and
+        // SWP_SHOWWINDOW can synchronously rebuild its non-client area.
+        // Keep the original path for activation, DPI changes and recovery.
+        let simple = resizing
+            && active
+            && !changed
+            && resize
+            && self.last_size.2 == dpi
+            && IsWindowVisible(self.c.h) != 0
+            && IsWindowVisible(self.frame) != 0;
+        #[cfg(all(test, feature = "live-check"))]
+        let t0 = std::time::Instant::now();
+        if !simple && !self.finish_resize() {
+            return;
+        }
         self.last_size = (width, height, dpi);
         self.last_origin = origin;
         let (x, y) = origin;
-        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_DEFERERASE;
-        SetWindowPos(self.frame, HWND_TOP, x, y, width, height, flags);
-        self.clip(active, width, height, dpi);
-        let old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(self.frame));
-        let mut area: RECT = zeroed();
-        GetClientRect(self.frame, &mut area);
-        let child_flags = flags
-            | SWP_ASYNCWINDOWPOS
-            | if changed || resize {
-                SWP_FRAMECHANGED
+        let flags = SWP_NOACTIVATE
+            | SWP_DEFERERASE
+            | if simple {
+                SWP_NOZORDER | SWP_NOOWNERZORDER
             } else {
-                0
+                SWP_SHOWWINDOW
             };
         SetWindowPos(
-            self.c.h,
+            self.frame,
             HWND_TOP,
-            0,
-            0,
-            (area.right).max(1),
-            (area.bottom).max(1),
-            child_flags,
+            x,
+            y,
+            width,
+            height,
+            flags | if simple { SWP_NOSENDCHANGING } else { 0 },
         );
-        if !old.is_null() {
-            SetThreadDpiAwarenessContext(old);
+        #[cfg(all(test, feature = "live-check"))]
+        let t1 = std::time::Instant::now();
+        self.clip(active, width, height, dpi);
+        #[cfg(all(test, feature = "live-check"))]
+        let t2 = std::time::Instant::now();
+        let deferred = simple && supported(self.c.kind) && {
+            if self.reflow.is_none() {
+                self.reflow = resize::Reflow::new(self);
+            }
+            self.reflow.as_ref().is_some_and(resize::Reflow::request)
+        };
+        if !deferred {
+            let old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(self.frame));
+            let mut area: RECT = zeroed();
+            GetClientRect(self.frame, &mut area);
+            let child_flags = flags
+                | SWP_ASYNCWINDOWPOS
+                | if !simple && (changed || resize) {
+                    SWP_FRAMECHANGED
+                } else {
+                    0
+                };
+            SetWindowPos(
+                self.c.h,
+                HWND_TOP,
+                0,
+                0,
+                (area.right).max(1),
+                (area.bottom).max(1),
+                child_flags,
+            );
+            if !old.is_null() {
+                SetThreadDpiAwarenessContext(old);
+            }
         }
+        #[cfg(all(test, feature = "live-check"))]
+        let t3 = std::time::Instant::now();
         self.last_fit = Some(std::time::Instant::now());
-        if active && (changed || resize) {
+        if !simple && active && (changed || resize) {
             self.chrome.retry();
             if changed && self.c.kind == 4 {
                 self.suppress_ghosts();
@@ -601,6 +782,17 @@ impl Hosted {
                 null_mut(),
                 RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
             );
+        }
+        #[cfg(all(test, feature = "live-check"))]
+        if resizing {
+            RESIZE_COST.with(|c| {
+                c.borrow_mut().push([
+                    (t1 - t0).as_micros(),
+                    (t2 - t1).as_micros(),
+                    (t3 - t2).as_micros(),
+                    t0.elapsed().as_micros(),
+                ])
+            });
         }
     }
     // During a rail transition the child fills the widest viewport. Move
@@ -704,7 +896,8 @@ impl Hosted {
     // detached clients, keyboard focus or Z order.
     unsafe fn pin(&mut self, allow_panel: bool) {
         let h = self.c.h;
-        if !supported(self.c.kind)
+        if self.reflow.is_some()
+            || !supported(self.c.kind)
             || !self.c.valid()
             || GetParent(h) != self.frame
             || self.last_size.0 == 0
@@ -882,6 +1075,9 @@ impl Hosted {
         }
     }
     pub unsafe fn restore(&mut self) -> bool {
+        if !self.finish_resize() {
+            return false;
+        }
         if self.frame.is_null() {
             return true;
         }
@@ -1174,7 +1370,12 @@ impl Hosted {
     }
     // Only the embedded main frame may request extra space. Leave top-level dialogs alone.
     pub unsafe fn requested_width(&self) -> Option<i32> {
-        if self.c.kind != 4 || !self.shown || !self.c.valid() || GetParent(self.c.h) != self.frame {
+        if self.reflow.is_some()
+            || self.c.kind != 4
+            || !self.shown
+            || !self.c.valid()
+            || GetParent(self.c.h) != self.frame
+        {
             return None;
         }
         let mut child: RECT = zeroed();
@@ -1213,6 +1414,13 @@ impl App {
             || self.extra.presence.hidden.is_some()
         {
             return;
+        }
+        if self
+            .items
+            .iter()
+            .any(|item| item.reflow.as_ref().is_some_and(resize::Reflow::finished))
+        {
+            self.layout(false);
         }
         let free = self.extra.drag.is_none()
             && self.extra.focus.is_none()

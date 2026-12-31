@@ -192,6 +192,52 @@ unsafe fn temp_settings(app: &mut App) -> PathBuf {
 }
 
 #[test]
+#[ignore = "use three owned windows and a disposable settings file"]
+fn rail_cache() {
+    unsafe {
+        init();
+        let _com = notify::Apartment::enter();
+        let (mut app, _owners) = install();
+        let path = temp_settings(&mut app);
+        fs::write(&path, b"{}").unwrap();
+        let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        let toggle = |app: &mut App, reused: bool| {
+            app.action(Action::Collapse);
+            let slide = app.extra.slide.as_ref().expect("animations disabled");
+            assert_eq!(slide.reused, reused);
+            app.layout(false);
+            assert!(app.extra.pending_rail.is_some());
+        };
+        toggle(&mut app, false);
+        // Badges are painted live and must not invalidate static glyphs.
+        app.items[1].unread = 2;
+        toggle(&mut app, true);
+        app.items[1].unread = 0;
+        let key = app.extra.keys[1].clone();
+        app.cfg["notes"][&key]["name"] = json!("测试");
+        toggle(&mut app, false);
+        app.cfg["notes"][&key]["mode"] = json!(0);
+        toggle(&mut app, false);
+        app.items[1].avatar = vec![0xff557722; 32 * 32];
+        toggle(&mut app, false);
+        app.cfg["theme"] = json!(if app.dark() { 1 } else { 2 });
+        toggle(&mut app, false);
+        app.selected = 2;
+        app.layout(false);
+        toggle(&mut app, false);
+        assert_eq!(read(), json!({}));
+        app = pump(app, 1300, false);
+        assert!(app.extra.pending_rail.is_none());
+        assert_eq!(read()["compact"], json!(false));
+        toggle(&mut app, false);
+        finish(app);
+        assert_eq!(read()["compact"], json!(true));
+        fs::remove_file(&path).unwrap();
+        println!("reused=true live_badge=true invalidated_by_name_avatar_theme_selection=true coalesced=true expired=true immediate_exit_saved=true");
+    }
+}
+
+#[test]
 #[ignore = "real sidebar clicks and timing on three owned client windows"]
 fn slide() {
     unsafe {
@@ -207,7 +253,7 @@ fn slide() {
             let other = (i + 1) % 3;
             change(&app, &owners, other, 101, 16);
             (app, _) = wait_for(app, other, (1, false), 1200);
-            for _ in 0..4 {
+            for _ in 0..20 {
                 let valid;
                 (app, valid) = travel(app, true);
                 ok &= valid && lit(&app, other);
@@ -241,7 +287,9 @@ fn slide() {
         app = pump(app, 260, false);
         let selected = app.selected == 0 && app.extra.slide.is_none() && exact(&app, 0);
         println!("reversal_at={mid} reversed={reversed} immediate={immediate} selection_interrupt={selected} gdi={resources:?}");
-        ok &= reversed && immediate && selected && resources[11] <= resources[3] + 8;
+        ok &=
+            reversed && immediate && selected && resources[resources.len() - 1] <= resources[3] + 8;
+        println!("rail_round_trips={} stable={ok}", resources.len() / 2);
         assert!(app.restore_all() && app.items.is_empty());
         drop(owners);
         app.layout(false);
@@ -272,7 +320,8 @@ fn rail_preview() {
         let path = temp_settings(&mut app);
         change(&app, &owners, 1, 106, 0);
         (app, _) = wait_for(app, 1, (6, false), 1200);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("checks");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("previews");
+        fs::create_dir_all(&dir).unwrap();
         for dark in [false, true] {
             app.cfg["theme"] = json!(if dark { 2 } else { 1 });
             app.cfg["compact"] = json!(true);
@@ -328,9 +377,9 @@ fn rail_preview() {
             tests::output_panel(
                 image,
                 &dir.join(if dark {
-                    "rail-dark-044.png"
+                    "rail-dark.png"
                 } else {
-                    "rail-light-044.png"
+                    "rail-light.png"
                 }),
             );
             DeleteObject(image);

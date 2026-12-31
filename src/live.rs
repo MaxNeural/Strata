@@ -485,6 +485,129 @@ fn client_motion() {
 #[test]
 #[ignore = "interactive keyboard focus on two synthetic test windows only"]
 fn edit_focus() {
+    editor_case(false);
+}
+
+#[test]
+#[ignore = "controlled EDIT, direct WM_CHAR only, no IME in this fixture"]
+fn edit_focus_direct() {
+    editor_case(true);
+}
+
+// Comparison for edit_focus. The two runs use the same native test EDIT.
+// One leaves the fixture independent. The other uses only a stock STATIC
+// window and SetParent, without Strata UI, hooks, activation, or IME changes.
+#[test]
+#[ignore = "type one key in the isolated, standalone Windows test EDIT"]
+fn edit_unhosted() {
+    edit_reference(false);
+}
+
+#[test]
+#[ignore = "type one key in a Windows test EDIT parented by a stock STATIC"]
+fn edit_basic() {
+    edit_reference(true);
+}
+
+fn edit_reference(basic: bool) {
+    unsafe {
+        init();
+        let (owner, fixture) = tests::spawn(212);
+        let edit = GetDlgItem(fixture.h, 16);
+        let tid = GetWindowThreadProcessId(edit, null_mut());
+        assert!(tid != 0 && pid(edit) == owner.0.id());
+        let normal = GetWindowLongW(fixture.h, GWL_STYLE);
+        let top = if basic {
+            let top = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                w("STATIC").as_ptr(),
+                w("Strata · 本机兼容性测试").as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+                125,
+                125,
+                1220,
+                980,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!top.is_null());
+            ShowWindow(fixture.h, SW_HIDE);
+            SetWindowLongW(
+                fixture.h,
+                GWL_STYLE,
+                (WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS) as _,
+            );
+            SetParent(fixture.h, top);
+            assert_ne!(
+                SetWindowPos(
+                    fixture.h,
+                    null_mut(),
+                    12,
+                    12,
+                    1024,
+                    740,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW
+                ),
+                0
+            );
+            top
+        } else {
+            fixture.h
+        };
+        let start = Instant::now();
+        let mut entered = None::<Instant>;
+        let mut focus_samples = 0;
+        let mut caret_samples = 0;
+        let mut length = 0;
+        while start.elapsed() < Duration::from_secs(22) {
+            if basic {
+                let mut m = zeroed();
+                for _ in 0..32 {
+                    if PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                        break;
+                    }
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+            assert!(
+                pid(edit) == owner.0.id()
+                    && GetParent(edit) == fixture.h
+                    && GetAncestor(edit, GA_ROOT) == top
+            );
+            let mut info: GUITHREADINFO = zeroed();
+            info.cbSize = size_of::<GUITHREADINFO>() as _;
+            if GetGUIThreadInfo(tid, &mut info) != 0
+                && info.hwndFocus == edit
+                && GetForegroundWindow() == top
+            {
+                focus_samples += 1;
+                if info.hwndCaret == edit {
+                    caret_samples += 1;
+                }
+                length = SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0);
+                if length > 0
+                    && entered.get_or_insert_with(Instant::now).elapsed()
+                        >= Duration::from_millis(1800)
+                {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        if basic {
+            SetParent(fixture.h, null_mut());
+            SetWindowLongW(fixture.h, GWL_STYLE, normal);
+            DestroyWindow(top);
+        }
+        println!("bare_parent={basic} strata_host=false focus_samples={focus_samples} caret_samples={caret_samples} input_length={length}");
+        assert!(focus_samples > 20 && length == 1);
+    }
+}
+
+fn editor_case(direct: bool) {
     unsafe {
         init();
         let _com = notify::Apartment::enter();
@@ -492,8 +615,11 @@ fn edit_focus() {
         // window. Keep off-screen benchmarks out of the task switcher.
         let mut app = make_host_with_style(false, WS_EX_APPWINDOW);
         app.cfg["badge"] = json!(false);
+        SetTimer(app.h, 2, 100, None);
         let initial_foreground = GetForegroundWindow() == app.h;
-        let (owner, mut first) = tests::spawn(208);
+        let (owner, mut first) = tests::spawn(if direct { 211 } else { 208 });
+        let keyboard = !direct && std::env::var_os("STRATA_TEST_REAL_EDIT").is_some();
+        println!("editor fixture direct={direct} manual_key={keyboard}");
         let (other, mut second) = tests::spawn(209);
         let edit = GetDlgItem(first.h, 16);
         assert!(!edit.is_null() && pid(edit) == owner.0.id());
@@ -507,19 +633,45 @@ fn edit_focus() {
         let mut next = Some(second);
         app.layout(false);
         app.action(Action::Select(0));
-        settle(&mut app, 700);
+        app = mounted_checks::pump(app, 700, false);
         assert_ne!(app.h as usize, 0);
         let mut passed = true;
         if GetForegroundWindow() != app.h {
             app.show();
             let wait = Instant::now();
-            while GetForegroundWindow() != app.h && wait.elapsed() < Duration::from_secs(9) {
-                settle(&mut app, 80);
+            let seconds = std::env::var("STRATA_TEST_FOCUS_TIMEOUT")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(9)
+                .clamp(9, 90);
+            while GetForegroundWindow() != app.h && wait.elapsed() < Duration::from_secs(seconds) {
+                app = mounted_checks::pump(app, 80, false);
             }
         }
         if GetForegroundWindow() == app.h {
+            app.action(Action::Select(0));
+            app = mounted_checks::pump(app, 270, false);
             assert_eq!(pid(first.h), owner.0.id());
-            assert_ne!(PostMessageW(first.h, tests::FOCUS_EDITOR, 0, 0), 0);
+            if !keyboard {
+                assert_ne!(PostMessageW(first.h, tests::FOCUS_EDITOR, 0, 0), 0);
+            } else {
+                let wait = Instant::now();
+                while GetFocus() != edit && wait.elapsed() < Duration::from_secs(58) {
+                    app = mounted_checks::pump(app, 80, false);
+                }
+                let timeout = Instant::now();
+                while GetFocus() == edit
+                    && timeout.elapsed() < Duration::from_secs(9)
+                    && SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0) == 0
+                {
+                    app = mounted_checks::pump(app, 45, false);
+                }
+                println!(
+                    "manual editor focus={} characters={}",
+                    GetFocus() == edit,
+                    SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0)
+                );
+            }
             for (index, (step, ch)) in [
                 ("initial", '窗'),
                 ("switch", '口'),
@@ -534,12 +686,12 @@ fn edit_focus() {
                     app.choose(next.take().unwrap());
                     SetFocus(app.h);
                     app.action(Action::Select(1));
-                    settle(&mut app, 190);
+                    app = mounted_checks::pump(app, 190, false);
                     app.action(Action::Select(0));
                 } else if index == 2 {
                     ShowWindow(app.h, SW_MINIMIZE);
                     app.layout(false);
-                    settle(&mut app, 160);
+                    app = mounted_checks::pump(app, 160, false);
                     app.show();
                     app.layout(true);
                 } else if index == 3 {
@@ -550,7 +702,7 @@ fn edit_focus() {
                 }
                 let start = Instant::now();
                 loop {
-                    settle(&mut app, 50);
+                    app = mounted_checks::pump(app, 50, false);
                     let mut current: GUITHREADINFO = zeroed();
                     current.cbSize = size_of::<GUITHREADINFO>() as _;
                     if GetGUIThreadInfo(GetWindowThreadProcessId(edit, null_mut()), &mut current)
@@ -596,12 +748,12 @@ fn edit_focus() {
                     x: rect.left + 25,
                     y: rect.top + 20,
                 }) == edit;
-                if focused && pid(edit) == owner.0.id() {
+                if focused && pid(edit) == owner.0.id() && !(keyboard && index == 0) {
                     // Only the synthetic process is eligible to receive the test characters.
                     SendMessageW(edit, WM_CHAR, ch as usize, 1);
                 }
                 let count = SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0) as usize;
-                settle(&mut app, 110);
+                app = mounted_checks::pump(app, 110, false);
                 let still_focused =
                     GetGUIThreadInfo(GetWindowThreadProcessId(edit, null_mut()), &mut info) != 0
                         && info.hwndFocus == edit;
@@ -627,7 +779,7 @@ fn edit_focus() {
             passed = false;
         }
         let restored = app.restore_all();
-        settle(&mut app, 160);
+        app = mounted_checks::pump(app, 160, false);
         let independent = GetParent(first.h).is_null() && GetParent(edit) == first.h;
         app.cleanup();
         DestroyWindow(app.h);
@@ -1721,9 +1873,12 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
     let height = base.bottom - base.top;
     let mut ok = true;
     for moving in [true, false] {
+        host::RESIZE_COST.with(|c| c.borrow_mut().clear());
         let mut totals: [Vec<u128>; 3] = Default::default();
         let mut gaps: [Vec<u128>; 3] = Default::default();
+        let mut stages: [Vec<u128>; 3] = Default::default();
         let mut peak_messages = 0;
+        let mut release = None;
         let mut count = 0;
         let mut redraws = 0;
         let mut limit = 0;
@@ -1789,6 +1944,7 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
                         base.bottom - shrink / 2,
                     ]
                 };
+                let applied = Instant::now();
                 let mut pumped = 0;
                 while pumped < 64 && PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     if message.hwnd == h && matches!(message.message, DRAW | WM_PAINT) {
@@ -1802,10 +1958,14 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
                     limit += 1;
                 }
                 count += pumped;
+                let dispatched = Instant::now();
                 GdiFlush();
                 let got = rect_of(h);
                 exact &= got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1);
                 let finish = Instant::now();
+                stages[0].push((applied - now).as_micros());
+                stages[1].push((dispatched - applied).as_micros());
+                stages[2].push((finish - dispatched).as_micros());
                 totals[bin].push((finish - now).as_micros());
                 gaps[bin].push((finish - last).as_micros());
                 last = finish;
@@ -1814,6 +1974,7 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
                 }
             }
             gdi[3] = GetGuiResources(GetCurrentProcess(), 0);
+            release = Some(Instant::now());
             if moving {
                 ok &= travel.apply(h, anchor);
             } else {
@@ -1830,12 +1991,39 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
             SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
         });
         app.sync_extra();
-        app.layout(false);
+        app.place_windows(false, !moving);
+        let release_cost = release.unwrap().elapsed().as_micros();
         app.poll_clients();
         settle(&mut app, 340);
         let fit = rect_of(app.items[index].c.h) == rect_of(app.items[index].frame)
             && rect_of(h) == [base.left, base.top, base.right, base.bottom];
         let name = if moving { "caption" } else { "size" };
+        println!("release client={label} op={name} fit_us={release_cost}");
+        for (stage, mut data) in ["apply", "dispatch", "flush"].into_iter().zip(stages) {
+            data.sort_unstable();
+            let n = data.len();
+            if n > 0 {
+                let p95 = data[(n * 95).div_ceil(100) - 1];
+                let peak = data[n - 1];
+                println!("latency client={label} op={name} stage={stage} n={n} p95_us={p95} max_us={peak}");
+            }
+        }
+        if !moving {
+            host::RESIZE_COST.with(|cost| {
+                let rows = cost.take();
+                let n = rows.len();
+                if n != 0 {
+                    for (index, stage) in ["frame", "clip", "submit", "total"].iter().enumerate() {
+                        let mut timings = rows.iter().map(|t| t[index]).collect::<Vec<_>>();
+                        timings.sort_unstable();
+                        let low = timings[n/2];
+                        let p95 = timings[(n*95).div_ceil(100)-1];
+                        let peak = timings[n-1];
+                        println!("reflow client={label} stage={stage} n={n} median_us={low} p95_us={p95} max_us={peak}");
+                    }
+                }
+            });
+        }
         for i in 0..3 {
             totals[i].sort_unstable();
             gaps[i].sort_unstable();

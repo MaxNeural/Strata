@@ -112,6 +112,16 @@ fn draw_work_rail(mode: isize, kind: usize, fill: impl Fn(i32, i32, i32, i32, u3
 pub(crate) const CHANGE_BADGE: u32 = WM_APP + 107;
 pub(crate) const FOCUS_EDITOR: u32 = WM_APP + 108;
 unsafe extern "system" fn paint_badge(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING && b != 0 && (*(b as *const WINDOWPOS)).flags & SWP_NOSIZE == 0 {
+        let delay = RemovePropW(h, windows_sys::core::w!("Strata.Fixture.SlowResize")) as usize;
+        if delay != 0 {
+            let key = windows_sys::core::w!("Strata.Fixture.InResize");
+            SetPropW(h, key, 1usize as HANDLE);
+            std::thread::sleep(Duration::from_millis(delay.min(500) as u64));
+            SendMessageW(GetAncestor(h, GA_ROOT), WM_NULL, 0, 0);
+            RemovePropW(h, key);
+        }
+    }
     let screen_only = windows_sys::core::w!("Strata.Fixture.ScreenOnly");
     if m == WM_SIZE {
         let key = windows_sys::core::w!("Strata.Fixture.Sizes");
@@ -213,7 +223,12 @@ unsafe extern "system" fn paint_badge(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> 
             FillRect(dc, &r, brush);
             DeleteObject(brush);
         };
-        square(0, 0, 900, 800, 0xf3f3f3);
+        // Cover the actual client width even when the monitor is wider
+        // than the base 900-DIP test template.
+        let mut bounds = zeroed();
+        GetClientRect(h, &mut bounds);
+        SetDCBrushColor(dc, 0xf3f3f3);
+        FillRect(dc, &bounds, GetStockObject(DC_BRUSH) as _);
         square(0, 0, 65, 660, 0xcbcbcb);
         square(13, 14, 36, 36, 0x1540c6);
         let mode = GetWindowLongPtrW(h, GWLP_USERDATA);
@@ -484,7 +499,18 @@ fn render_panels() {
             app.paint();
         };
         shot(&mut app, "home");
+        app.cfg["theme"] = json!(1);
+        shot(&mut app, "home-light");
+        app.cfg["badge"] = json!(true);
+        app.cfg["guard"] = json!(true);
+        app.cfg["hide"] = json!(true);
+        app.cfg["hotkey"] = json!(0x346u32);
         app.page = 2;
+        shot(&mut app, "settings-light");
+        app.stage_preference(Action::Auto);
+        shot(&mut app, "settings-pending");
+        app.extra.pending_settings.clear();
+        app.cfg["theme"] = json!(2);
         shot(&mut app, "settings");
         app.extra.tab = 1;
         shot(&mut app, "keys");
@@ -498,6 +524,14 @@ fn render_panels() {
         app.icon = null_mut();
         app.page = 3;
         shot(&mut app, "add");
+        app.extra.wait = Some((3, std::time::Instant::now() - Duration::from_secs(12)));
+        shot(&mut app, "waiting");
+        app.extra.wait = None;
+        app.extra.retry_launch = Some(3);
+        app.status = "请从托盘打开钉钉主窗，再点「重试」".into();
+        shot(&mut app, "retry-launch");
+        app.extra.retry_launch = None;
+        app.status.clear();
         app.page = 1;
         shot(&mut app, "manage");
         app.page = 0;
@@ -513,6 +547,9 @@ fn render_panels() {
         b.name = "钉钉".into();
         app.list = vec![a.clone(), b.clone()];
         shot(&mut app, "candidates");
+        app.cfg["theme"] = json!(2);
+        shot(&mut app, "candidates-dark");
+        app.cfg["theme"] = json!(1);
         app.extra.elevated.insert(a.identity());
         app.extra
             .failed
@@ -531,6 +568,9 @@ fn render_panels() {
         }
         app.page = 1;
         shot(&mut app, "management-list");
+        app.cfg["theme"] = json!(2);
+        shot(&mut app, "management-list-dark");
+        app.cfg["theme"] = json!(1);
         app.page = 3;
         shot(&mut app, "add-list");
         app.list = original;
@@ -546,7 +586,13 @@ fn render_panels() {
         app.items[1].watch.unknown = true;
         app.cfg["compact"] = json!(true);
         shot(&mut app, "account-rail");
+        app.cfg["theme"] = json!(2);
+        shot(&mut app, "account-rail-dark");
         app.cfg["compact"] = json!(false);
+        shot(&mut app, "sidebar-dark");
+        app.cfg["theme"] = json!(1);
+        shot(&mut app, "sidebar-light");
+        app.extra.fly.hover = Some(0);
         app.extra.fly.rows = app.unread_order();
         app.extra.fly.dpi = 192;
         app.extra.fly.cap = 2;
@@ -581,6 +627,8 @@ fn render_panels() {
         app.page = 5;
         app.extra.note = app.cfg["notes"]["0-1"].clone();
         shot(&mut app, "account-settings");
+        app.cfg["theme"] = json!(2);
+        shot(&mut app, "account-settings-dark");
         assert!(app.restore_all());
         app.cleanup();
         DestroyWindow(app.h);
@@ -777,6 +825,11 @@ fn fixture() {
                 null(),
             );
             assert!(!edit.is_null());
+            if std::env::var_os("STRATA_FIXTURE_DIRECT").is_some() {
+                // Isolate WM_CHAR/focus from the IME. Applies only to this
+                // temporary control, never to the host or a real client.
+                windows_sys::Win32::UI::Input::Ime::ImmAssociateContext(edit, null_mut());
+            }
         }
         if let Ok(name) = std::env::var("FW_FIXTURE_AVATAR") {
             let btn = CreateWindowExW(
@@ -915,6 +968,10 @@ fn fixture() {
             1,
             if std::env::var_os("STRATA_BENCH").is_some() {
                 480000
+            } else if std::env::var_os("STRATA_FIXTURE_INACTIVE").is_some() {
+                // Allow time for a desktop user to activate the test, then
+                // do a cross-process focus/restore cycle.
+                115000
             } else {
                 25000
             },
@@ -931,11 +988,12 @@ fn fixture() {
                 && msg.hwnd == h
                 && std::env::var_os("STRATA_FIXTURE_EDITOR").is_some()
             {
-                // Exercise the native EDIT's click handler in this fixture.
-                // A bare SetFocus skips the control's selection/caret path.
+                // Use a normal keyboard focus transition followed by a local
+                // click. Only the fixture can direct input to its own EDIT.
                 let edit = GetDlgItem(h, 16);
                 assert!(!edit.is_null() && pid(edit) == GetCurrentProcessId());
                 let point = (18 << 16) | 22;
+                SetFocus(edit);
                 SendMessageW(edit, WM_LBUTTONDOWN, 1, point);
                 SendMessageW(edit, WM_LBUTTONUP, 0, point);
                 continue;
@@ -991,10 +1049,13 @@ pub(crate) unsafe fn spawn(n: usize) -> (Fixture, Candidate) {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "tests::fixture"])
         .env("FW_FIXTURE_TAG", &name);
-    if n == 208 {
+    if matches!(n, 208 | 211 | 212) {
         cmd.env("STRATA_FIXTURE_EDITOR", "1");
     }
-    if matches!(n, 208 | 209) {
+    if n == 211 {
+        cmd.env("STRATA_FIXTURE_DIRECT", "1");
+    }
+    if matches!(n, 208 | 209 | 211) {
         // Never let either independent fixture take the foreground from
         // the host while the cross-process controls are being created.
         cmd.env("STRATA_FIXTURE_INACTIVE", "1");
@@ -1395,6 +1456,111 @@ fn clipped_client_dc_in_another_process() {
         assert!(badge::read(c.h, 0, None, false, Default::default(), false).is_none());
         assert!(badge::row_number(c.h, [66, 94, 300, 164]));
         assert!(!badge::row_number(c.h, [66, 164, 300, 234]));
+    }
+}
+
+#[test]
+fn late_peer_releases_inherited_slot_without_binding_it_permanently() {
+    unsafe {
+        let mut app = test_app();
+        let (_a, mut a) = spawn(75);
+        let (_b, mut b) = spawn(76);
+        a.kind = 0;
+        b.kind = 0;
+        let original = json!({"0-1":{"name":"顺序备注","mode":1,"color":1}});
+        app.cfg["notes"] = original.clone();
+        app.choose(a.clone());
+        app.by_slot(0);
+        let profile = access::PublicProfile {
+            id: access::id_for(0, "新账号").unwrap(),
+            region: None,
+        };
+        app.resolve(0, profile);
+        assert_eq!(app.account(0), "顺序备注");
+        assert_eq!(app.cfg["notes"], original);
+        app.choose(b);
+        app.by_slot(0);
+        let label = app.account(0);
+        assert_ne!(label, "顺序备注");
+        assert_eq!(app.cfg["notes"], original);
+        assert!(app.restore_all());
+        app.choose(a);
+        app.by_slot(0);
+        assert_eq!(app.account(0), "顺序备注");
+        assert!(app.restore_all());
+        app.cleanup();
+        DestroyWindow(app.h);
+        let _ = fs::remove_file(&app.path);
+    }
+}
+
+#[test]
+fn ambiguous_legacy_notes_never_move_to_another_profile() {
+    unsafe {
+        let mut app = test_app();
+        let (_a, mut a) = spawn(71);
+        let (_b, mut b) = spawn(72);
+        a.kind = 0;
+        b.kind = 0;
+        app.cfg["notes"] = json!({"0-1":{"name":"原有备注","mode":1,"color":2,"key":0x77du32}});
+        let initial = app.cfg["notes"].clone();
+        app.choose(a);
+        app.choose(b);
+        app.by_slot(0);
+        let early = (app.account(0), app.account_shortcut(0));
+        let id = access::id_for(0, "另一个演示账号").unwrap();
+        app.resolve(
+            0,
+            access::PublicProfile {
+                id: id.clone(),
+                region: None,
+            },
+        );
+        app.apply_order();
+        let untouched = app.cfg["notes"] == initial && !app.extra.bindings.0.contains_key(&id);
+        let label = app.account(0);
+        assert!(app.restore_all());
+        app.cleanup();
+        DestroyWindow(app.h);
+        let _ = fs::remove_file(&app.path);
+        assert_ne!(early.0, "原有备注");
+        assert_eq!(early.1, 0);
+        assert!(untouched);
+        assert_ne!(label, "原有备注");
+    }
+}
+
+#[test]
+fn ambiguous_duplicate_name_does_not_assign_an_arbitrary_shortcut() {
+    unsafe {
+        let mut app = test_app();
+        let (_a, mut a) = spawn(73);
+        let (_b, mut b) = spawn(74);
+        a.kind = 0;
+        b.kind = 0;
+        let id = access::id_for(0, "同名演示账号").unwrap();
+        let profile = access::PublicProfile {
+            id: id.clone(),
+            region: None,
+        };
+        app.cfg["notes"][&id] = json!({"name":"原有备注","key":0x77du32});
+        app.choose(a);
+        app.choose(b);
+        app.resolve(0, profile.clone());
+        app.resolve(1, profile);
+        app.apply_order();
+        let independent = app.extra.keys[0] != app.extra.keys[1]
+            && (0..2).all(|i| app.account(i) != "原有备注" && app.account_shortcut(i) == 0)
+            && !app.extra.bindings.0.contains_key(&id);
+        let preserved = app.cfg["notes"][&id]["name"] == "原有备注";
+        assert!(app.restore_all());
+        app.cleanup();
+        DestroyWindow(app.h);
+        let _ = fs::remove_file(&app.path);
+        assert!(
+            preserved && independent,
+            "both names must be treated as ambiguous"
+        );
     }
 }
 
@@ -2182,13 +2348,22 @@ fn five_account_hotkeys_through_message_queue() {
             processes.push(child);
             app.choose(client);
             assert_eq!(app.items.len(), platform + 1);
-            app.by_slot(platform);
-            let id = app.extra.keys[platform].clone();
+            // Explicit choices on this window must survive an additional
+            // instance. Inserting a note directly would simulate inherited
+            // legacy settings, which are deliberately not auto-assigned.
             let key = (0x7c..=0x87)
                 .map(|vk| mods * 256 + vk)
-                .find(|key| !keys.contains(key) && app.bind(&id, *key))
+                .find(|key| {
+                    !keys.contains(key) && RegisterHotKey(app.h, 741, mods, *key & 255) != 0
+                })
                 .expect("five unoccupied test hotkeys");
-            app.cfg["notes"][&id] = json!({"key":key});
+            assert_ne!(UnregisterHotKey(app.h, 741), 0);
+            app.action(Action::Edit(platform));
+            app.record_key(key);
+            app.action(Action::SaveNote);
+            assert_eq!(app.page, 0, "{}", app.status);
+            assert!(app.items[platform].watch.edited);
+            assert_eq!(app.account_shortcut(platform), key);
             keys.push(key);
             app.items[platform].unread = 1 + platform as u32;
         }
@@ -2519,6 +2694,177 @@ fn free_number_and_initial_order() {
         assert_eq!(app.account(at(&app, first.h)), "企业微信 1");
         assert_eq!(app.account(at(&app, second.h)), "企业微信 2");
         assert_eq!(app.account(at(&app, third.h)), "团队");
+        assert!(app.restore_all());
+        app.cleanup();
+        DestroyWindow(app.h);
+    }
+}
+
+#[test]
+fn preferences_cancel_keeps_saved_values_and_live_detection_unchanged() {
+    unsafe {
+        let mut app = test_app();
+        app.cfg["theme"] = json!(2);
+        app.cfg["badge"] = json!(true);
+        app.cfg["hotkey"] = json!(0x346);
+        app.cfg["auto"] = json!(false);
+        assert!(app.persist());
+        let stored = fs::read(&app.path).unwrap();
+        let previous = app.cfg.clone();
+        app.action(Action::Settings);
+        app.action(Action::Theme(1));
+        let light_preview = !app.dark();
+        app.action(Action::Unread);
+        app.action(Action::Auto);
+        app.record_key(0);
+        let unchanged = app.cfg == previous && fs::read(&app.path).unwrap() == stored;
+        app.action(Action::Back);
+        let cancelled = app.dark() && app.cfg == previous && fs::read(&app.path).unwrap() == stored;
+        app.cleanup();
+        DestroyWindow(app.h);
+        assert!(
+            light_preview && unchanged && cancelled,
+            "preview={light_preview} unchanged_before_done={unchanged} cancelled={cancelled}"
+        );
+    }
+}
+#[test]
+fn settings_common_actions_scroll_without_overlapping_fixed_controls() {
+    unsafe {
+        use Action::*;
+        let mut app = test_app();
+        let has = |app: &App, a| app.hits.iter().any(|(_, hit)| *hit == a);
+        app.action(Settings);
+        app.paint();
+        for a in [
+            Theme(0),
+            Theme(1),
+            Theme(2),
+            Collapse,
+            Startup,
+            Auto,
+            Unread,
+            Hotkey,
+            ClearKey,
+            Tab(1),
+            Tab(2),
+            Manage,
+            Quit,
+        ] {
+            assert!(has(&app, a));
+        }
+        // Small explicitly-sized work area, below the default minimum.
+        SetWindowPos(
+            app.h,
+            null_mut(),
+            0,
+            0,
+            900,
+            270,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE,
+        );
+        app.paint();
+        assert!(!has(&app, Hotkey));
+        assert!(app.nav_key(VK_NEXT as _));
+        app.paint();
+        assert!(app.extra.settings_scroll > 0 && has(&app, Hotkey) && !has(&app, Theme(0)));
+        for n in [0, 1, 2] {
+            app.action(Tab(n));
+            assert_eq!(app.extra.settings_scroll, 0);
+            for delta in [0, 56, 80, 150, -60, -260] {
+                app.scroll_preferences(delta);
+                app.paint();
+                assert!(has(&app, Quit) && has(&app, Manage));
+                let (_, y, _, h) = app.panel_box();
+                for (r, a) in &app.hits {
+                    if matches!(a, Back | Inert | Tab(_) | Quit | Manage | SaveSettings) {
+                        continue;
+                    }
+                    assert!(
+                        r.top >= (y + 58) * app.dpi() / 96
+                            && r.top < r.bottom
+                            && r.bottom <= (y + h - 94) * app.dpi() / 96
+                    );
+                }
+            }
+        }
+        app.cleanup();
+        DestroyWindow(app.h);
+    }
+}
+
+#[test]
+fn add_account_timeout_releases_wait_and_offers_a_real_retry() {
+    unsafe {
+        let mut app = test_app();
+        app.page = 3;
+        let (k, age) = (3, Duration::from_secs(launch::deadline(3) + 1));
+        app.extra.ding_background = true;
+        app.extra.wait = Some((k, std::time::Instant::now() - age));
+        app.extra.wake_request = Some(std::sync::Arc::new(()));
+        app.periodic();
+        assert!(app.extra.wait.is_none() && app.extra.wake_request.is_none());
+        assert_eq!(app.extra.retry_launch, Some(k));
+        assert!(app.status.contains("托盘"));
+        app.action(Action::Back);
+        app.paint();
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::Platform(3)));
+        app.extra.wait = Some((k, std::time::Instant::now()));
+        app.action(Action::CancelLaunch);
+        app.paint();
+        assert!(app.extra.retry_launch.is_none());
+        assert!(!app.hits.iter().any(|(_, a)| *a == Action::Platform(3)));
+        app.cleanup();
+        DestroyWindow(app.h);
+    }
+}
+
+#[test]
+fn failed_or_elevated_candidates_do_not_offer_a_hidden_bulk_shortcut() {
+    unsafe {
+        let mut app = test_app();
+        let c = Candidate {
+            h: null_mut(),
+            pid: 897,
+            start: 0,
+            kind: 3,
+            exe: "fixture".into(),
+            name: "钉钉".into(),
+        };
+        app.list.push(c.clone());
+        app.paint();
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::Bulk));
+        app.extra.elevated.insert(c.identity());
+        app.paint();
+        assert!(app.hits.iter().any(|(_, a)| *a == Action::Manage));
+        assert!(!app.hits.iter().any(|(_, a)| *a == Action::Bulk));
+        for _ in 0..8 {
+            app.nav_key(VK_TAB as _);
+            assert!(app.extra.focus != Some(Action::Bulk));
+        }
+        app.cleanup();
+        DestroyWindow(app.h);
+    }
+}
+
+#[test]
+fn preview_uses_a_live_draft_and_cancel_does_not_change_the_saved_avatar() {
+    unsafe {
+        let mut app = test_app();
+        let (_fixture, mut c) = spawn(251);
+        c.kind = 0;
+        app.choose(c);
+        app.action(Action::Edit(0));
+        let before = app.cfg["notes"].clone();
+        assert!(!app.extra.edit.is_null());
+        assert_ne!(SetWindowTextW(app.extra.edit, w("  临时  ").as_ptr()), 0);
+        app.action(Action::Avatar(1));
+        app.action(Action::Color(2));
+        assert_eq!(app.draft_name(), "临时");
+        app.paint();
+        app.action(Action::Back);
+        assert!(app.extra.edit.is_null());
+        assert_eq!(app.cfg["notes"], before);
         assert!(app.restore_all());
         app.cleanup();
         DestroyWindow(app.h);

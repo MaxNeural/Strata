@@ -42,6 +42,7 @@ mod launch;
 mod motion;
 mod notify;
 mod placement;
+mod preferences;
 mod releases;
 mod restart;
 mod shapes;
@@ -74,6 +75,8 @@ const DIRTY_BADGE: u32 = WM_APP + 11;
 const DRAW_RAIL: u32 = WM_APP + 12;
 const ALIGN_CLIENT: u32 = WM_APP + 13;
 const CLIENT_NOTICE: u32 = WM_APP + 14;
+const FIRST_SAMPLE: u32 = WM_APP + 15;
+const NOTE_FIELD: usize = 510;
 // Explorer can use SendMessage, including from inside a nested modal loop.
 // Never borrow App re-entrantly from the WndProc.
 fn shell_messages() -> (u32, u32) {
@@ -91,6 +94,7 @@ enum Action {
     Inert,
     Manage,
     Settings,
+    SaveSettings,
     Select(usize),
     Attach(usize),
     Locate(usize),
@@ -195,6 +199,7 @@ impl App {
         ))
     }
     fn save(&mut self) {
+        self.extra.pending_rail = None;
         if !self.persist() {
             self.status = "保存设置失败，请检查文件权限".into()
         }
@@ -204,6 +209,10 @@ impl App {
         self.save()
     }
     unsafe fn dpi(&self) -> i32 {
+        #[cfg(all(test, feature = "live-check"))]
+        if let Some(scale) = self.extra.motion.fixture_dpi {
+            return scale;
+        }
         placement::layout_scale(self.h)
     }
     unsafe fn side(&self) -> i32 {
@@ -218,7 +227,13 @@ impl App {
         (r.right * 96 / self.dpi(), r.bottom * 96 / self.dpi())
     }
     unsafe fn layout(&mut self, focus: bool) {
+        self.place_windows(focus, false);
+    }
+    unsafe fn place_windows(&mut self, focus: bool, release: bool) {
         self.stop_sidebar();
+        if IsIconic(self.h) != 0 || IsWindowVisible(self.h) == 0 {
+            self.release_hidden_surfaces();
+        }
         if self.extra.presence.hidden.is_some() {
             return;
         }
@@ -249,7 +264,11 @@ impl App {
         if live {
             if let Some(v) = self.items.get_mut(self.selected) {
                 rect.top = chrome::frame_top(v.c.kind, d);
-                v.layout(rect, true);
+                if release && self.page == 0 {
+                    v.release_size(rect);
+                } else {
+                    v.layout(rect, true);
+                }
             }
         }
         if panel {
@@ -336,7 +355,12 @@ impl App {
             self.extra.icons_state.release(item.c.pid);
             if !item.restore() {
                 self.page = 1;
-                self.status = "无法解除父子关系，请关闭对应客户端后重试".into();
+                self.status = if item.resizing() {
+                    "客户端仍在调整窗口，请稍后再试"
+                } else {
+                    "无法弹出窗口，请稍后重新尝试"
+                }
+                .into();
                 return;
             }
             if matches!(self.page, 4 | 5) {
@@ -412,6 +436,9 @@ impl App {
                 self.hide_tip();
                 self.scroll = self.items.len();
                 self.selected = self.items.len();
+                if self.extra.retry_launch == Some(v.c.kind) {
+                    self.extra.retry_launch = None;
+                }
                 let key = self.start_identity(&mut v);
                 self.extra.keys.push(key.clone());
                 self.items.push(v);
@@ -422,7 +449,17 @@ impl App {
                 self.page = 0;
                 self.status.clear();
                 self.bind(&key, shortcuts::code(&self.cfg["notes"][&key]["key"]));
+                self.recheck_slots(self.items[self.selected].c.kind);
                 self.apply_order();
+                // Start after the attach batch and layout finish, without
+                // waiting behind the first WM_PAINT for a low-priority timer.
+                if self.on("badge") {
+                    let mut next = zeroed();
+                    if PeekMessageW(&mut next, self.h, FIRST_SAMPLE, FIRST_SAMPLE, PM_NOREMOVE) == 0
+                    {
+                        PostMessageW(self.h, FIRST_SAMPLE, 0, 0);
+                    }
+                }
             }
             Err(e) => {
                 self.extra.failed.insert(identity, e.clone());
@@ -434,6 +471,9 @@ impl App {
         if !supported(kind) {
             return;
         }
+        self.extra.retry_launch = None;
+        self.extra.wait = None;
+        self.extra.wake_request = None;
         if GetKeyState(VK_SHIFT as i32) >= 0 && self.use_existing(kind) {
             return;
         }
@@ -488,6 +528,16 @@ impl App {
         self.status.clear();
 
         self.extra.record = false;
+        if self.page == 2 && (self.stage_preference(a) || !self.leave_preferences(a)) {
+            self.extra.focus = None;
+            self.refresh();
+            return;
+        }
+        let a = if a == Action::SaveSettings {
+            Action::Back
+        } else {
+            a
+        };
         if self.extra.slide.is_some() && a != Action::Collapse {
             self.layout(false);
         }
@@ -509,7 +559,9 @@ impl App {
                 self.reload()
             }
             Action::Settings => {
+                self.extra.pending_settings.clear();
                 self.page = 2;
+                self.extra.settings_scroll = 0;
                 self.extra.tab = 0
             }
             Action::Back => {
@@ -534,6 +586,7 @@ impl App {
                 }
             }
             Action::CancelLaunch => {
+                self.extra.retry_launch = None;
                 self.extra.wait = None;
                 self.extra.wake_request = None;
                 self.status = "已取消等待，客户端保持独立".into();
@@ -640,44 +693,15 @@ impl App {
             }
             Action::Unread => {
                 self.toggle("badge");
-                for i in &mut self.items {
-                    i.unread = 0;
-                    i.watch.reset_badge();
-                }
-                self.extra.filter = false;
-                self.hide_tip();
+                self.reset_alerts();
             }
             Action::Hotkey => {
                 self.extra.record = true;
                 SetFocus(self.h);
             }
             Action::ClearKey => self.record_key(0),
-            Action::Startup => {
-                let key = w(r"Software\Microsoft\Windows\CurrentVersion\Run");
-                let name = w(config::START_NAME);
-                let res = if self.on("startup") {
-                    RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr())
-                } else {
-                    let Some(path) = config::startup_command() else {
-                        self.status = "无法定位当前应用，未更改开机自启".into();
-                        self.refresh();
-                        return;
-                    };
-                    RegSetKeyValueW(
-                        HKEY_CURRENT_USER,
-                        key.as_ptr(),
-                        name.as_ptr(),
-                        REG_SZ,
-                        path.as_ptr() as _,
-                        (path.len() * 2) as u32,
-                    )
-                };
-                if res == 0 || res == 2 && self.on("startup") {
-                    self.toggle("startup")
-                } else {
-                    self.status = "无法更改开机启动项".into()
-                }
-            }
+            // Startup is available only through the staged settings page.
+            Action::Startup => (),
             Action::Prev => self.offset = self.offset.saturating_sub(1),
             Action::Next => {
                 if self.offset + 1 < self.list.len() + self.items.len() {
@@ -882,13 +906,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             PostMessageW(h, if msg == TRAY { TRAY_RELAY } else { KEY_RELAY }, a, b);
             0
         }
+        WM_COMMAND if a & 0xffff == NOTE_FIELD && a >> 16 == EN_CHANGE as usize => {
+            // Do not use the incoming HWND or read keystrokes. Paint reads
+            // only our own edit control, without committing the draft.
+            InvalidateRect(h, null(), 0);
+            0
+        }
         WM_CTLCOLOREDIT => {
             let theme = GetPropW(b as _, w("FW.Theme").as_ptr()) as usize;
             if theme == 0 {
                 return DefWindowProcW(h, msg, a, b);
             }
-            let bg = if theme == 1 { 0x292929 } else { 0xf6f5f5 };
-            SetTextColor(a as _, if theme == 1 { 0xf5f5f5 } else { 0x272322 });
+            let bg = if theme == 1 { 0x2e2b26 } else { 0xf8f7f4 };
+            SetTextColor(a as _, if theme == 1 { 0xf6f6f2 } else { 0x292617 });
             SetBkColor(a as _, bg);
             SetDCBrushColor(a as _, bg);
             GetStockObject(DC_BRUSH) as _
@@ -1156,7 +1186,7 @@ unsafe fn run() {
 
 // The diagnostic uses the same message loop, with a queue boundary between
 // its input sequences. Normal operation runs until Windows sends WM_QUIT.
-unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -> Box<App> {
+unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> bool) -> Box<App> {
     let h = app.h;
     let (taskbar, button) = shell_messages();
     let mut msg: MSG = zeroed();
@@ -1234,7 +1264,9 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                             app.refresh();
                         }
                         WM_ENDSESSION => {
+                            app.stop_sidebar();
                             app.remember();
+                            app.settle_rail(true);
                             app.restore_all();
                             app.notify(NIM_DELETE);
                         }
@@ -1257,7 +1289,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                             app.extra.motion.end();
                             if b != 0 {
                                 app.sync_extra();
-                                app.layout(false);
+                                app.place_windows(false, true);
                             } else if let Some(client) = app.items.get(app.selected) {
                                 client.anchor();
                             }
@@ -1303,7 +1335,11 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                 }
                 DRAW => {
                     app.alerts(false);
-                    app.paint();
+                    if IsWindowVisible(app.h) != 0 && IsIconic(app.h) == 0 {
+                        app.paint();
+                    } else {
+                        app.release_hidden_surfaces();
+                    }
                     continue;
                 }
                 FLY_DRAW => {
@@ -1318,11 +1354,12 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                     app.tick();
                     continue;
                 }
-                WM_TIMER if a == 3 => {
+                FIRST_SAMPLE | WM_TIMER if msg.message == FIRST_SAMPLE || a == 3 => {
                     app.poll_due();
                     continue;
                 }
                 WM_TIMER if a == 2 => {
+                    app.settle_rail(false);
                     if app.extra.wait.is_some() {
                         app.periodic();
                     }
@@ -1399,6 +1436,11 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                     app.poll_clients();
                     continue;
                 }
+                WM_MOUSEWHEEL if app.page == 2 => {
+                    let delta = (a >> 16) as i16;
+                    app.scroll_preferences(-i32::from(delta.signum()) * 56);
+                    continue;
+                }
                 WM_MOUSEWHEEL
                     if !matches!(app.page, 1 | 3) || {
                         let mut pt = msg.pt;
@@ -1436,10 +1478,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                     if app.drag_message(m, over, p) {
                         continue;
                     }
-                    if over != app.hover {
-                        app.hover = over;
-                        app.refresh()
-                    }
+                    app.set_hover(over);
                     if over.is_some() && over != Some(Action::Inert) {
                         SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                     }
@@ -1457,9 +1496,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, consume: impl Fn(&MSG) -> bool) -
                     continue;
                 }
                 WM_MOUSELEAVE => {
-                    if app.hover.take().is_some() {
-                        app.refresh()
-                    }
+                    app.set_hover(None);
                     continue;
                 }
                 WM_KEYDOWN
