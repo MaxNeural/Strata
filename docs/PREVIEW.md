@@ -1,4 +1,4 @@
-# Strata v0.5.0 界面预览
+# Strata v0.5.1 界面预览
 
 [项目首页](../README.md) · [使用指南](./USAGE.md) · [下载便携版](https://github.com/MaxNeural/Strata/releases/latest)
 
@@ -27,11 +27,13 @@
 
 ## 在托盘查看未读
 
-鼠标停在 Strata 图标上，就能看出消息属于哪个账号。下图里，工作账号有 17 条未读，个人账号只能确认有新消息。点击对应一行可以切过去。
+鼠标停在托盘图标上，即可看到接入账号的头像和备注。图中「工作」有 17 条未读，「个人」只有红点。点账号可以切换过去，点「暂不处理」保留未读并停止本轮闪烁。
 
 | 浅色 | 深色 |
 | --- | --- |
 | ![浅色未读浮层，按账号区分数字和红点](../previews/tray-light.png) | ![深色未读浮层，按账号区分数字和红点](../previews/tray-dark.png) |
+
+[单账号](../previews/tray-single.png) · [长备注与 99+](../previews/tray-counts-long.png) · [100% 缩放](../previews/tray-single-100.png) · [125% 缩放](../previews/tray-single-125.png) · [150% 缩放](../previews/tray-single-150.png)
 
 ## 调整常用设置
 

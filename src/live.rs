@@ -901,6 +901,18 @@ fn topology() {
 #[test]
 #[ignore = "read-only, no client configuration or chat data"]
 fn tray_survey() {
+    unsafe extern "system" fn owner(h: HWND, data: LPARAM) -> BOOL {
+        let (id, stats) = &mut *(data as *mut (u32, [usize; 3]));
+        if pid(h) == *id && detect::class(h).ends_with("TrayIconMessageWindowClass") {
+            let addr = shell_icons::Address::Window(h as usize, 0);
+            let mut rect = zeroed();
+            let result = Shell_NotifyIconGetRect(&addr.icon(), &mut rect);
+            stats[0] += 1;
+            stats[1] += usize::from(result >= 0);
+            stats[2] += usize::from(addr.present());
+        }
+        1
+    }
     unsafe extern "system" fn inspect_tray(h: HWND, _: LPARAM) -> BOOL {
         if client_kind(h) == Some(4)
             && matches!(detect::class(h).as_str(), "PerryShadowWnd" | "WeWorkWindow")
@@ -951,6 +963,38 @@ fn tray_survey() {
     unsafe {
         init();
         EnumWindows(Some(inspect_tray), 0);
+        let main = FindWindowW(w(CLASS).as_ptr(), null());
+        if !main.is_null() {
+            let mut hosted = (pid(main), Vec::<(usize, HWND)>::new());
+            EnumWindows(Some(collect_hosted), &mut hosted as *mut _ as _);
+            let wx: Vec<_> = hosted
+                .1
+                .iter()
+                .filter(|(kind, _)| *kind == 0)
+                .map(|(_, h)| pid(*h))
+                .collect();
+            let owner_id = shell_icons::wechat_guid_owner(&wx);
+            let mut area = zeroed();
+            let status = Shell_NotifyIconGetRect(
+                &shell_icons::Address::Window(main as usize, 1).icon(),
+                &mut area,
+            );
+            println!(
+                "manager icon status={status} box={}x{} wechat_count={} guid_resolved={}",
+                area.right - area.left,
+                area.bottom - area.top,
+                wx.len(),
+                owner_id.is_some()
+            );
+            for (k, wnd) in hosted.1 {
+                if k != 0 {
+                    continue;
+                }
+                let mut report = (pid(wnd), [0usize; 3]);
+                EnumWindows(Some(owner), &mut report as *mut _ as _);
+                println!("hosted WeChat tray_windows={} local_uid={} visible_uid={} image_visible_guid={} guid_owner={}",report.1[0],report.1[1],report.1[2],shell_icons::registered(report.0).len(),Some(report.0)==owner_id);
+            }
+        }
     }
 }
 
@@ -1362,7 +1406,7 @@ unsafe fn run_cycle(before: Vec<(Candidate, State)>, synthetic: bool) {
     assert!(valid, "check the measurements above");
 }
 
-unsafe extern "system" fn collect_hosted(h: HWND, arg: LPARAM) -> BOOL {
+pub(super) unsafe extern "system" fn collect_hosted(h: HWND, arg: LPARAM) -> BOOL {
     let (parent, items) = &mut *(arg as *mut (u32, Vec<(usize, HWND)>));
     if pid(h) == *parent {
         if GetAncestor(h, GA_ROOT) == h {

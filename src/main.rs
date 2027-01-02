@@ -733,6 +733,23 @@ impl App {
                 | Action::Restore
         ))
     }
+    fn tray_image(&self) -> HICON {
+        if self.extra.alerts.lit && !self.extra.alerts.mark.is_null() {
+            self.extra.alerts.mark
+        } else {
+            self.icon
+        }
+    }
+    // Keep tooltip text, routing, and hover state stable during a blink.
+    unsafe fn notify_icon_only(&self) {
+        let mut n: NOTIFYICONDATAW = zeroed();
+        n.cbSize = size_of::<NOTIFYICONDATAW>() as _;
+        n.hWnd = self.h;
+        n.uID = 1;
+        n.uFlags = NIF_ICON;
+        n.hIcon = self.tray_image();
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
     unsafe fn notify(&self, cmd: u32) -> bool {
         let mut n: NOTIFYICONDATAW = zeroed();
         n.cbSize = size_of::<NOTIFYICONDATAW>() as _;
@@ -740,15 +757,12 @@ impl App {
         n.uID = 1;
         n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         n.uCallbackMessage = TRAY;
-        n.hIcon = if self.extra.alerts.lit && !self.extra.alerts.mark.is_null() {
-            self.extra.alerts.mark
-        } else {
-            self.icon
-        };
-        if self.extra.native_tip || !self.items.iter().any(|v| v.unread > 0) {
+        n.hIcon = self.tray_image();
+        let rows = self.unread_order();
+        if self.extra.native_tip || rows.is_empty() {
             n.uFlags |= NIF_SHOWTIP;
         }
-        let tip = self.unread_list();
+        let tip = self.unread_list(&rows);
         let mut used = 0;
         for c in tip.chars() {
             if used + c.len_utf16() >= n.szTip.len() {
@@ -811,7 +825,7 @@ impl App {
         let accounts = CreatePopupMenu();
         for (i, v) in self.items.iter().enumerate() {
             let mut label = self.account(i).replace('&', "&&");
-            if v.unread > 0 {
+            if v.unread > 0 && v.watch.stale.is_none() {
                 label.push_str(&format!("  ({})", self.amount(i)));
             }
             let flags = if i == self.selected && self.page == 0 {
@@ -1297,6 +1311,8 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                             app.remember();
                         }
                         WM_DISPLAYCHANGE => {
+                            app.hide_tip();
+                            app.alerts(true);
                             if IsIconic(h) == 0 && IsZoomed(h) == 0 {
                                 let mut area: RECT = zeroed();
                                 SystemParametersInfoW(

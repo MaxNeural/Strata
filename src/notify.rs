@@ -34,6 +34,8 @@ pub struct Alerts {
     pub lit: bool,
     pub mark: HICON,
     ticks: u8,
+    quiet: Option<Vec<Muted>>,
+    size: i32,
     list: String,
 }
 impl Drop for Alerts {
@@ -45,73 +47,72 @@ impl Drop for Alerts {
         }
     }
 }
-// 5x7 white glyphs on a translucent, red circle. Windows scales this overlay
-// independently from the main taskbar icon. CreateIcon takes the color
-// scanlines in display order, unlike the DIB data stored in old ICO files.
-const FONT: [[u8; 7]; 11] = [
-    [14, 17, 19, 21, 25, 17, 14],
-    [4, 12, 4, 4, 4, 4, 14],
-    [14, 17, 1, 2, 4, 8, 31],
-    [30, 1, 1, 14, 1, 1, 30],
-    [2, 6, 10, 18, 31, 2, 2],
-    [31, 16, 16, 30, 1, 1, 30],
-    [14, 16, 16, 30, 17, 17, 14],
-    [31, 1, 2, 4, 8, 8, 8],
-    [14, 17, 17, 14, 17, 17, 14],
-    [14, 17, 17, 15, 1, 1, 14],
-    [0, 4, 4, 31, 4, 4, 0],
-];
-pub unsafe fn mark(n: u32) -> HICON {
-    let mut px = [0u32; 32 * 32];
-    let glyph = |x: i32, y: i32, off: i32, scale: i32, k: usize| {
-        let x = x - off;
-        let y = y - (32 - 7 * scale) / 2;
-        x >= 0
-            && y >= 0
-            && x < 5 * scale
-            && y < 7 * scale
-            && FONT[k][(y / scale) as usize] & (16 >> (x / scale)) != 0
-    };
-    for y in 0i32..32 {
-        for x in 0i32..32 {
-            let d = (2 * x - 31).pow(2) + (2 * y - 31).pow(2);
-            if d > 1000 {
-                continue;
-            }
-            let white = if n == 0 {
-                false
-            } else if n > 9 {
-                glyph(x, y, 5, 2, 9) || glyph(x, y, 17, 2, 10)
-            } else {
-                glyph(x, y, 9, 3, n as usize)
-            };
-            px[(y * 32 + x) as usize] = if white {
-                0xffffffff
-            } else if d >= 864 {
-                let a = ((31.65 - (d as f32).sqrt()) * 127.5).clamp(0., 255.) as u32;
-                (a << 24) | ((228 * a / 255) << 16) | ((33 * a / 255) << 8) | (70 * a / 255)
-            } else {
-                0xffe42146
-            };
-        }
-    }
-    CreateIcon(
-        GetModuleHandleW(null()),
-        32,
-        32,
-        1,
-        32,
-        [0u8; 128].as_ptr(),
-        px.as_ptr() as _,
-    )
+#[cfg(test)]
+mod checks;
+mod icon;
+
+#[derive(Clone, Copy)]
+struct Muted {
+    identity: (usize, u32, u64),
+    known: Option<u32>,
 }
+impl Alerts {
+    // A reminder belongs to the attached window, never its transient row,
+    // account label or the sum. Going from 2+1 to 1+2 is a new reminder.
+    fn update_quiet(&mut self, items: &[Hosted]) -> bool {
+        let Some(muted) = self.quiet.as_mut() else {
+            return false;
+        };
+        muted.retain(|m| {
+            items
+                .iter()
+                .any(|v| v.c.identity() == m.identity && (v.unread != 0 || v.watch.stale.is_some()))
+        });
+        let mut wake = false;
+        for v in items
+            .iter()
+            .filter(|v| v.unread != 0 && v.watch.stale.is_none())
+        {
+            let Some(m) = muted.iter_mut().find(|m| m.identity == v.c.identity()) else {
+                wake = true;
+                break;
+            };
+            // A dot resolving to a number is not proof of another message.
+            if !v.watch.unknown {
+                if m.known.is_some_and(|n| v.unread > n) {
+                    wake = true;
+                    break;
+                }
+                m.known = Some(v.unread);
+            }
+        }
+        if wake || muted.is_empty() {
+            self.quiet = None;
+        }
+        wake
+    }
+
+    fn blink(&mut self) -> bool {
+        if self.quiet.is_some() || self.mark.is_null() {
+            return false;
+        }
+        self.ticks += 1;
+        if self.ticks < 6 {
+            return false;
+        }
+        self.ticks = 0;
+        self.lit = !self.lit;
+        true
+    }
+}
+
 impl App {
     pub fn unread_order(&self) -> Vec<usize> {
         let mut ids: Vec<_> = self
             .items
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.unread > 0)
+            .filter(|(_, v)| v.unread > 0 && v.watch.stale.is_none())
             .map(|(i, _)| i)
             .collect();
         ids.sort_by_key(|i| std::cmp::Reverse(self.items[*i].unread));
@@ -127,7 +128,27 @@ impl App {
             v.unread.to_string()
         }
     }
+    pub(super) unsafe fn defer_unread(&mut self) {
+        self.hide_tip();
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .filter(|v| v.unread > 0 && v.watch.stale.is_none())
+            .map(|v| Muted {
+                identity: v.c.identity(),
+                known: (!v.watch.unknown).then_some(v.unread),
+            })
+            .collect();
+        let data = &mut self.extra.alerts;
+        data.quiet = (!items.is_empty()).then_some(items);
+        data.ticks = 0;
+        data.lit = !data.mark.is_null();
+        if self.tray {
+            self.notify(NIM_MODIFY);
+        }
+    }
     pub unsafe fn alerts(&mut self, force: bool) {
+        let wake = self.extra.alerts.update_quiet(&self.items);
         let total = self
             .items
             .iter()
@@ -136,30 +157,47 @@ impl App {
             .filter(|v| !v.watch.unknown && v.watch.stale.is_none())
             .map(|v| v.unread)
             .fold(0u32, u32::saturating_add);
-        let unknown = self.items.iter().any(|v| v.unread != 0 && v.watch.unknown);
-        let list = self.unread_list();
+        let unknown = self
+            .items
+            .iter()
+            .any(|v| v.unread != 0 && v.watch.unknown && v.watch.stale.is_none());
+        let rows = self.unread_order();
+        let list = self.unread_list(&rows);
         if !force
+            && !wake
             && self.extra.alerts.total == Some(total)
             && self.extra.alerts.unknown == unknown
             && self.extra.alerts.list == list
+            // Two identically named accounts can swap counts without
+            // changing the text or the total. Their avatars still differ.
+            && (self.extra.fly.window.is_null() || self.extra.fly.rows == rows)
         {
             return;
         }
-        if !self.extra.fly.window.is_null() {
-            self.hide_tip()
-        }
+        self.refresh_tip(rows);
         let data = &mut self.extra.alerts;
         data.list = list;
         if force {
             data.taskbar = None
         }
+        if wake {
+            data.ticks = 0;
+            data.lit = true;
+        }
         if force || data.total != Some(total) || data.unknown != unknown {
             let old = data.mark;
-            data.mark = if total == 0 && !unknown {
-                null_mut()
+            if total == 0 && !unknown {
+                data.mark = null_mut();
             } else {
-                mark(total)
-            };
+                let size = icon::size();
+                if old.is_null()
+                    || data.size != size
+                    || data.total.map(|n| n.min(10)) != Some(total.min(10))
+                {
+                    data.mark = icon::mark(total, size);
+                    data.size = size;
+                }
+            }
             data.unknown = unknown;
             data.lit = total > 0 || unknown;
             data.ticks = 0;
@@ -182,7 +220,7 @@ impl App {
                 let _ = tb.SetOverlayIcon(WH(self.h), WI(data.mark), PCWSTR(desc.as_ptr()));
             }
             data.total = Some(total);
-            if !old.is_null() {
+            if old != data.mark && !old.is_null() {
                 DestroyIcon(old);
             }
         }
@@ -191,15 +229,8 @@ impl App {
         }
     }
     pub unsafe fn pulse(&mut self) {
-        let alerts = &mut self.extra.alerts;
-        if !self.tray || alerts.mark.is_null() {
-            return;
-        }
-        alerts.ticks += 1;
-        if alerts.ticks >= 6 {
-            alerts.ticks = 0;
-            alerts.lit = !alerts.lit;
-            self.notify(NIM_MODIFY);
+        if self.tray && self.extra.alerts.blink() {
+            self.notify_icon_only();
         }
     }
 }
@@ -240,58 +271,5 @@ fn confirmed_totals_do_not_count_a_dot_and_disable_clears_overlay() {
             (mixed, only_dot, cleared),
             (Some(12), (Some(0), true, true), (Some(0), false, true))
         );
-    }
-}
-
-#[test]
-fn taskbar_digits_are_upright_in_the_windows_icon() {
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        assert!(!dc.is_null());
-        let mut info: BITMAPINFO = zeroed();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
-        info.bmiHeader.biWidth = 32;
-        info.bmiHeader.biHeight = -32;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biPlanes = 1;
-        let mut bits = null_mut();
-        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        assert!(!bmp.is_null());
-        let old = SelectObject(dc, bmp);
-        for n in [0, 1, 2, 6, 9, 10, 100] {
-            let icon = mark(n);
-            assert!(!icon.is_null());
-            assert_ne!(
-                DrawIconEx(dc, 0, 0, icon, 32, 32, 0, null_mut(), DI_NORMAL),
-                0
-            );
-            GdiFlush();
-            let pixels = std::slice::from_raw_parts(bits as *const u32, 1024);
-            if n == 0 {
-                assert!(pixels.iter().all(|p| p & 0xffffff != 0xffffff));
-                assert!(pixels[16 * 32 + 16] >> 24 != 0);
-                DestroyIcon(icon);
-                continue;
-            }
-            let glyphs = if n > 9 {
-                vec![(9, 5, 2), (10, 17, 2)]
-            } else {
-                vec![(n as usize, 9, 3)]
-            };
-            for (digit, x, scale) in glyphs {
-                for (row, expected) in FONT[digit].iter().copied().enumerate() {
-                    let at = (32 - 7 * scale) / 2 + row * scale + scale / 2;
-                    let value = (0..5).fold(0u8, |a, col| {
-                        (a << 1)
-                            | u8::from(pixels[at * 32 + x + col * scale + scale / 2] & 0xff > 205)
-                    });
-                    assert_eq!(value, expected, "n={n}, row={row}");
-                }
-            }
-            DestroyIcon(icon);
-        }
-        SelectObject(dc, old);
-        DeleteObject(bmp);
-        DeleteDC(dc);
     }
 }

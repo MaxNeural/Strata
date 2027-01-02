@@ -7,8 +7,10 @@ use super::*;
 const MAX_W: i32 = 168 * 5;
 const MAX_H: i32 = 216 * 5;
 
-struct Surface {
-    dc: HDC,
+// A zeroed, top-down DIB. Icon rendering can allocate a separate, blank
+// surface too. Never expose a client's cached Tile to the UI.
+pub(crate) struct Surface {
+    pub(crate) dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     pixels: *mut u32,
@@ -17,7 +19,7 @@ struct Surface {
 }
 
 impl Surface {
-    unsafe fn new(width: i32, height: i32) -> Option<Self> {
+    pub(crate) unsafe fn new(width: i32, height: i32) -> Option<Self> {
         if !(1..=MAX_W).contains(&width) || !(1..=MAX_H).contains(&height) {
             return None;
         }
@@ -52,6 +54,10 @@ impl Surface {
         s.pixels = bits.cast();
         std::ptr::write_bytes(s.pixels, 0, (width * height) as usize);
         Some(s)
+    }
+    pub(crate) unsafe fn pixels(&self) -> &[u32] {
+        GdiFlush();
+        std::slice::from_raw_parts(self.pixels, (self.width * self.height) as usize)
     }
 }
 impl Drop for Surface {

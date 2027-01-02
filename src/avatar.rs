@@ -94,14 +94,18 @@ unsafe fn decode(path: &str) -> Option<Vec<u32>> {
             return None;
         }
     }
-    round(&mut pixels, SIDE);
     Some(pixels)
 }
-fn round(pixels: &mut [u32], side: i32) {
-    let radius = side as f32 / 2.;
+fn round(pixels: &mut [u32], side: i32, card: bool) {
+    let half = side as f32 / 2.;
+    let radius = if card { half / 3. } else { half };
+    let offset = half - radius;
     for (index, pixel) in pixels.iter_mut().enumerate() {
-        let x = (index as i32 % side) as f32 + 0.5 - radius;
-        let y = (index as i32 / side) as f32 + 0.5 - radius;
+        let x = (((index as i32 % side) as f32 + 0.5 - half).abs() - offset).max(0.);
+        let y = (((index as i32 / side) as f32 + 0.5 - half).abs() - offset).max(0.);
+        if x == 0. || y == 0. {
+            continue;
+        }
         let fade = (radius + 0.5 - (x * x + y * y).sqrt()).clamp(0., 1.);
         if fade < 1. {
             *pixel = u32::from_le_bytes(
@@ -133,31 +137,52 @@ unsafe fn draw_layer(dc: HDC, r: RECT, pixels: &mut [u32], side: i32) -> bool {
     ) == 0
 }
 pub unsafe fn account(dc: HDC, pixels: &[u32], r: RECT) -> bool {
+    portrait(dc, pixels, r, false)
+}
+pub unsafe fn portrait(dc: HDC, pixels: &[u32], r: RECT, card: bool) -> bool {
     if pixels.len() != 1600 {
         return false;
     }
     let mut copy = pixels.iter().map(|c| c | 0xff000000).collect::<Vec<_>>();
-    round(&mut copy, 40);
+    round(&mut copy, 40, card);
     draw_layer(dc, r, &mut copy, 40)
 }
 struct Entry {
     checked: Instant,
     stamp: Option<(u64, SystemTime)>,
     pixels: Option<Vec<u32>>,
+    circle: Option<Vec<u32>>,
+}
+impl Entry {
+    fn image(&mut self, card: bool) -> Option<&mut [u32]> {
+        let tile = self.pixels.as_mut()?;
+        if card {
+            return Some(tile);
+        }
+        Some(self.circle.get_or_insert_with(|| {
+            let mut circle = tile.clone();
+            round(&mut circle, SIDE, false);
+            circle
+        }))
+    }
 }
 #[derive(Default)]
 pub struct LocalImages(RefCell<HashMap<String, Entry>>);
 impl LocalImages {
     pub unsafe fn draw(&self, dc: HDC, path: &str, rect: RECT) -> bool {
-        self.visit(path, false, |p| draw_layer(dc, rect, p, SIDE))
+        self.visit(path, false, false, |p| draw_layer(dc, rect, p, SIDE))
+    }
+    pub unsafe fn draw_card(&self, dc: HDC, path: &str, rect: RECT) -> bool {
+        self.visit(path, false, true, |p| draw_layer(dc, rect, p, SIDE))
     }
     pub unsafe fn validate(&self, path: &str) -> bool {
-        self.visit(path, true, |_| true)
+        self.visit(path, true, true, |_| true)
     }
     unsafe fn visit(
         &self,
         path: &str,
         fresh: bool,
+        card: bool,
         render: impl FnOnce(&mut [u32]) -> bool,
     ) -> bool {
         if !Path::new(path).is_absolute() || path.contains('\0') {
@@ -170,7 +195,7 @@ impl LocalImages {
         if !fresh {
             if let Some(entry) = cache.get_mut(path) {
                 if now.duration_since(entry.checked) < Duration::from_secs(2) {
-                    return entry.pixels.as_deref_mut().is_some_and(render);
+                    return entry.image(card).is_some_and(render);
                 }
             }
         }
@@ -178,7 +203,8 @@ impl LocalImages {
             .ok()
             .filter(|m| m.is_file())
             .and_then(|m| Some((m.len(), m.modified().ok()?)));
-        if cache.len() >= 64 && !cache.contains_key(path) {
+        // Two masks per image share the previous 4 MiB maximum.
+        if cache.len() >= 32 && !cache.contains_key(path) {
             if let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, entry)| entry.checked)
@@ -191,12 +217,17 @@ impl LocalImages {
             checked: now,
             stamp: None,
             pixels: None,
+            circle: None,
         });
         if fresh || stamp != entry.stamp {
-            entry.pixels = stamp.and_then(|_| decode(path));
+            entry.circle = None;
+            entry.pixels = stamp.and_then(|_| decode(path)).map(|mut tile| {
+                round(&mut tile, SIDE, true);
+                tile
+            });
             entry.stamp = stamp;
         }
         entry.checked = now;
-        entry.pixels.as_deref_mut().is_some_and(render)
+        entry.image(card).is_some_and(render)
     }
 }

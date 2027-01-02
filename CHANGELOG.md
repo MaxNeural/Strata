@@ -2,6 +2,14 @@
 
 [使用说明](./docs/USAGE.md) · [查看发行版](https://github.com/MaxNeural/Strata/releases)
 
+## 0.5.1 托盘未读卡片与「暂不处理」
+
+[下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.1) · [与 0.5.0 比较](https://github.com/MaxNeural/Strata/compare/v0.5.0...v0.5.1)
+
+- 卡片按账号显示头像、备注和未读数。没有备注时用平台和编号，只有红点时保留红点。点击某一行可切换到对应账号。
+- 「暂不处理」会关闭卡片并停止本轮闪烁，保留未读状态。识别到数量增加或其他账号出现未读时再次提醒。按 Esc 只收起卡片。
+- 托盘和任务栏数字改用平滑字形。多个微信同时接入时，Strata 会核对图标归属，无法确定的图标仍保留在托盘。
+
 ## 0.5.0 接入引导、账号标识与窗口流畅度
 
 2026-12-31 · [下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.0) · [界面预览](./docs/PREVIEW.md) · [与 0.4.4 比较](https://github.com/MaxNeural/Strata/compare/v0.4.4...v0.5.0)

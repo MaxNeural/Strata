@@ -143,6 +143,62 @@ pub unsafe fn registered(id: u32) -> Vec<Address> {
     out
 }
 
+// WeChat may register the first instance by a per-image GUID, then use
+// HWND + uID 0 for the other instances. A hidden UID still owns its slot
+// (S_FALSE). It must not become a second candidate for the shared GUID.
+fn unique_guid_owner(hosted: &[u32], owners: &[(u32, bool)]) -> Option<u32> {
+    if hosted.len() != owners.len()
+        || hosted
+            .iter()
+            .any(|id| owners.iter().filter(|(pid, _)| pid == id).count() != 1)
+        || owners.iter().any(|(id, _)| !hosted.contains(id))
+    {
+        return None;
+    }
+    let mut missing = owners.iter().filter_map(|(id, uid)| (!*uid).then_some(*id));
+    let id = missing.next()?;
+    missing.next().is_none().then_some(id)
+}
+
+fn wechat_tray(class: &str) -> bool {
+    class.ends_with("TrayIconMessageWindowClass")
+}
+
+unsafe extern "system" fn collect_wechat(h: HWND, data: LPARAM) -> BOOL {
+    if wechat_tray(&detect::class(h)) {
+        let windows = &mut *(data as *mut Vec<(u32, HWND)>);
+        windows.push((pid(h), h));
+    }
+    1
+}
+
+pub(crate) unsafe fn wechat_guid_owner(hosted: &[u32]) -> Option<u32> {
+    let exe = image(*hosted.first()?)?;
+    if !exe
+        .rsplit('\\')
+        .next()
+        .is_some_and(|name| platform_for(name) == Some(0))
+    {
+        return None;
+    }
+    let mut windows = Vec::<(u32, HWND)>::new();
+    if EnumWindows(Some(collect_wechat), &mut windows as *mut _ as _) == 0 {
+        return None;
+    }
+    let mut owners = Vec::new();
+    for (id, h) in windows {
+        // Also check hidden peers, which scan(false) deliberately skips.
+        let path = image(id)?;
+        if !path.eq_ignore_ascii_case(&exe) {
+            continue;
+        }
+        let mut r = zeroed();
+        let uid = Address::Window(h as usize, 0);
+        owners.push((id, Shell_NotifyIconGetRect(&uid.icon(), &mut r) >= 0));
+    }
+    unique_guid_owner(hosted, &owners)
+}
+
 unsafe extern "system" fn visit(h: HWND, p: LPARAM) -> BOOL {
     let (id, k, out) = &mut *(p as *mut (u32, usize, Vec<Address>));
     if pid(h) != *id {
@@ -150,11 +206,7 @@ unsafe extern "system" fn visit(h: HWND, p: LPARAM) -> BOOL {
     }
     let c = detect::class(h);
     let uid = match *k {
-        0 if c.ends_with("WxTrayIconMessageWindowClass")
-            || c.ends_with("TrayIconMessageWindowClass") =>
-        {
-            0
-        }
+        0 if wechat_tray(&c) => 0,
         3 if c == "CTrayUIMgr_ClassName" => 1000,
         _ => return 1,
     };
@@ -209,6 +261,16 @@ pub struct Icons {
     checked: Option<Instant>,
 }
 impl Icons {
+    // Rebuilding the native WeChat notification can make a previously
+    // hidden slot visible again. Check that slot on a real count change,
+    // without enumerating all windows or the registry on every blink.
+    pub(super) unsafe fn reapply(&self, id: u32) {
+        if let Some(m) = self.masks.iter().find(|m| m.id == id) {
+            if m.address.present() && m.current() {
+                m.address.change(true);
+            }
+        }
+    }
     #[cfg(all(test, feature = "live-check"))]
     pub fn masked(&self, id: u32) -> bool {
         self.masks.iter().any(|m| m.id == id)
@@ -259,6 +321,24 @@ impl App {
             self.items.iter().any(|v| v.c.pid == id)
                 && self.items.iter().filter(|v| v.c.pid == id).all(ok)
         };
+        let wx: Vec<_> = self
+            .items
+            .iter()
+            .filter(|v| v.c.kind == 0)
+            .map(|v| v.c.pid)
+            .collect();
+        let wx_guid = if !separate.iter().any(|v| v.kind == 0) {
+            wechat_guid_owner(&wx)
+        } else {
+            None
+        };
+        let may_use_guid = |c: &Candidate| {
+            if c.kind == 0 {
+                wx_guid == Some(c.pid)
+            } else {
+                unique(c.kind)
+            }
+        };
         let state = &mut self.extra.icons_state;
         state.masks.retain(|m| {
             m.current()
@@ -267,21 +347,20 @@ impl App {
                     || self
                         .items
                         .iter()
-                        .any(|v| v.c.pid == m.id && unique(v.c.kind)))
+                        .any(|v| v.c.pid == m.id && may_use_guid(&v.c)))
         });
         for v in &self.items {
             if !eligible(v.c.pid) {
                 continue;
             }
-            if let Some(m) = state.masks.iter().find(|m| m.id == v.c.pid) {
-                if m.address.present() {
-                    m.address.change(true);
-                }
+            if state.masks.iter().any(|m| m.id == v.c.pid) {
+                state.reapply(v.c.pid);
                 continue;
             }
-            if let Some(address) = locate(v.c.pid, v.c.kind, unique(v.c.kind)) {
+            if let Some(address) = locate(v.c.pid, v.c.kind, may_use_guid(&v.c)) {
                 if !state.masks.iter().any(|m| m.address == address)
                     && v.c.valid()
+                    && detect::process_time(v.c.pid) == Some(v.c.start)
                     && GetParent(v.c.h) == v.frame
                     && !matches!(address, Address::Window(h, _) if pid(h as _) != v.c.pid)
                     && address.change(true)
@@ -298,6 +377,33 @@ impl App {
 }
 
 #[test]
+fn wechat_guid_matches_only_the_remaining_verified_process() {
+    assert_eq!(
+        unique_guid_owner(&[11, 12], &[(12, false), (11, true)]),
+        Some(12)
+    );
+    assert_eq!(unique_guid_owner(&[11], &[(11, false)]), Some(11));
+    assert_eq!(
+        unique_guid_owner(&[11, 12], &[(11, false), (12, false)]),
+        None
+    );
+    assert_eq!(
+        unique_guid_owner(&[11, 12], &[(11, true), (12, true)]),
+        None
+    );
+    assert_eq!(unique_guid_owner(&[11], &[(11, false), (12, true)]), None);
+    assert_eq!(
+        unique_guid_owner(&[11, 12], &[(11, false), (11, true)]),
+        None
+    );
+    assert_eq!(
+        unique_guid_owner(&[11, 11], &[(11, false), (12, true)]),
+        None
+    );
+    assert_eq!(unique_guid_owner(&[11], &[(12, false)]), None);
+}
+
+#[test]
 fn strict_icon_address() {
     assert_eq!(
         parse_guid("{12345678-abcd-EFAB-9876-1234567890ab}"),
@@ -305,4 +411,51 @@ fn strict_icon_address() {
     );
     assert!(parse_guid("{00000000-0000-0000-0000-000000000000}").is_none());
     assert!(parse_guid("1234").is_none());
+}
+
+#[cfg(all(test, feature = "live-check"))]
+#[test]
+#[ignore = "opt-in, briefly hide and restore the verified second WeChat slot"]
+fn wechat_guid_roundtrip() {
+    assert_eq!(
+        std::env::var("STRATA_TEST_WECHAT_ICON").as_deref(),
+        Ok("roundtrip")
+    );
+    unsafe {
+        let main = FindWindowW(w(CLASS).as_ptr(), null());
+        assert!(!main.is_null() && Address::Window(main as usize, 1).present());
+        let mut hosted = (pid(main), Vec::<(usize, HWND)>::new());
+        EnumWindows(Some(live::collect_hosted), &mut hosted as *mut _ as _);
+        let ids = hosted
+            .1
+            .iter()
+            .filter(|(kind, _)| *kind == 0)
+            .map(|(_, wnd)| pid(*wnd))
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert!(!scan(false).iter().any(|c| c.kind == 0));
+        let id = wechat_guid_owner(&ids).expect("no unambiguous GUID owner");
+        let address = locate(id, 0, true).expect("GUID slot already hidden or absent");
+        assert!(matches!(address, Address::Guid(_)) && address.present());
+        let guard = Mask {
+            address,
+            id,
+            start: detect::process_time(id).unwrap(),
+        };
+        assert!(guard.current());
+        let accepted = address.change(true);
+        let until = Instant::now() + Duration::from_millis(350);
+        while accepted && address.present() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let hidden = !address.present();
+        drop(guard);
+        let until = Instant::now() + Duration::from_secs(1);
+        while !address.present() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let restored = address.present();
+        println!("WeChat GUID native hide accepted={accepted} hidden={hidden} restored={restored}");
+        assert!(restored && accepted && hidden);
+    }
 }

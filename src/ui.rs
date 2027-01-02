@@ -530,16 +530,35 @@ impl App {
         if dc.is_null() {
             return;
         }
-        self.paint_fly_dc(dc);
+        // Present a complete frame on hover. Avoid briefly exposing the base
+        // panel while DirectWrite and GDI+ are drawing the avatar and badge.
+        let (width, height) = f.size();
+        let buffer = CreateCompatibleDC(dc);
+        let bmp = CreateCompatibleBitmap(dc, width, height);
+        if buffer.is_null() || bmp.is_null() {
+            self.paint_fly_dc(dc);
+        } else {
+            let old = SelectObject(buffer, bmp);
+            self.paint_fly_dc(buffer);
+            BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
+            SelectObject(buffer, old);
+        }
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !buffer.is_null() {
+            DeleteDC(buffer);
+        }
         ReleaseDC(f.window, dc);
     }
     pub unsafe fn paint_fly_dc(&self, dc: HDC) {
+        use tray::{Hit, FOOT, LATER_X, ROW, WIDTH};
         let f = &self.extra.fly;
         let dark = self.dark();
-        let (fg, bg, soft, line) = if dark {
-            (0xf2f6f6, 0x202527, 0x1c4542, 0x343c40)
+        let (fg, bg, soft, line, edge, link) = if dark {
+            (0xf1f1f2, 0x29292c, 0x38383c, 0x39393d, 0x505054, 0xa7bce6)
         } else {
-            (0x172629, 0xffffff, 0xdcf3ee, 0xe1e8ea)
+            (0x1a1a1a, 0xededf0, 0xe2e3e7, 0xe2e2e5, 0xb8b8ba, 0x576b95)
         };
         SetBkMode(dc, TRANSPARENT as _);
         let cv = Canvas {
@@ -556,9 +575,9 @@ impl App {
             hover: None,
             hits: vec![],
         };
-        let height = f.cap as i32 * 44 + 12;
-        cv.panel(0, 0, 238, height, 12, line);
-        cv.panel(1, 1, 236, height - 2, 11, bg);
+        let height = f.height();
+        cv.panel(0, 0, WIDTH, height, 8, edge);
+        cv.panel(1, 1, WIDTH - 2, height - 2, 7, bg);
         for (j, i) in f
             .rows
             .iter()
@@ -568,47 +587,87 @@ impl App {
             .take(f.cap)
         {
             let Some(v) = self.items.get(i) else { continue };
-            let y = 6 + 44 * (j - f.offset) as i32;
-            if f.hover == Some(j) {
-                cv.panel(6, y, 226, 44, 9, soft)
+            let y = ROW * (j - f.offset) as i32;
+            if f.hover == Some(Hit::Row(j)) {
+                cv.panel(3, y + 3, WIDTH - 6, ROW - 6, 6, soft);
             }
             let note = &self.cfg["notes"][&self.extra.keys[i]];
-            let rect = cv.rect(15, y + 8, 28, 28);
+            let rect = cv.rect(14, y + 14, 36, 36);
             match note["mode"].as_u64().unwrap_or(0) {
                 1 => {
-                    let color =
-                        COLORS[note["color"].as_u64().unwrap_or((i + 1) as u64) as usize % 6];
+                    let color = COLORS
+                        [note["color"].as_u64().unwrap_or((i + 1) as u64) as usize % COLORS.len()];
                     let initial = note["name"]
                         .as_str()
                         .and_then(|s| s.chars().next())
                         .map(|c| c.to_string())
                         .unwrap_or_else(|| format!("{:02}", self.number(i)));
-                    cv.panel(15, y + 8, 28, 28, 14, color);
-                    cv.label(&initial, 15, y + 8, 28, 28, 13, 0xffffff, true, true);
+                    cv.panel(14, y + 14, 36, 36, 6, color);
+                    cv.label(&initial, 14, y + 14, 36, 36, 16, 0xffffff, true, true);
                 }
                 2 if note["path"]
                     .as_str()
-                    .is_some_and(|p| self.extra.local_images.draw(dc, p, rect)) => {}
-                0 if avatar::account(dc, &v.avatar, rect) => {}
-                _ => cv.logo(v.c.kind, 15, y + 8, 28),
+                    .is_some_and(|p| self.extra.local_images.draw_card(dc, p, rect)) => {}
+                0 if avatar::portrait(dc, &v.avatar, rect, true) => {}
+                _ => cv.logo(v.c.kind, 14, y + 14, 36),
             }
-            let label = self.amount(i);
-            let w = if v.watch.unknown {
-                56
-            } else if label.len() > 2 {
-                39
-            } else {
-                28
-            };
-            cv.label(&self.account(i), 52, y, 161 - w, 44, 14, fg, true, false);
-            let (fill, ink) = if v.watch.unknown {
-                (soft, cv.accent)
-            } else {
-                (0xc91b40, 0xffffff)
-            };
-            cv.panel(221 - w, y + 11, w, 22, 11, fill);
-            cv.label(&label, 221 - w, y + 11, w, 22, 12, ink, true, true);
+            // Keep the right edge fixed so wider counts never cover the name.
+            if v.watch.unknown {
+                cv.panel(45, y + 10, 10, 10, 5, 0xff4c4e);
+            } else if v.unread > 0 {
+                let count = self.amount(i);
+                let width = 16 + (count.len() as i32 - 1) * 6;
+                cv.panel(58 - width, y + 9, width, 16, 8, 0xff4c4e);
+                cv.label(
+                    &count,
+                    58 - width,
+                    y + 9,
+                    width,
+                    16,
+                    11,
+                    0xffffff,
+                    false,
+                    true,
+                );
+            }
+            cv.label(
+                &self.account(i),
+                62,
+                y + 9,
+                WIDTH - 76,
+                46,
+                15,
+                fg,
+                false,
+                false,
+            );
         }
+        let divider = f.divider();
+        let separator = cv.rect(1, divider, WIDTH - 2, 1);
+        let brush = CreateSolidBrush(rgb(line));
+        FillRect(dc, &separator, brush);
+        DeleteObject(brush);
+        if f.hover == Some(Hit::Later) {
+            cv.panel(
+                LATER_X + 2,
+                divider + 6,
+                WIDTH - LATER_X - 9,
+                FOOT - 11,
+                6,
+                soft,
+            );
+        }
+        cv.label(
+            "暂不处理",
+            WIDTH - 78,
+            divider + 1,
+            64,
+            FOOT - 1,
+            14,
+            link,
+            false,
+            true,
+        );
     }
     pub unsafe fn paint(&mut self) {
         // A moving frame invalidates the old edge. Present once on the

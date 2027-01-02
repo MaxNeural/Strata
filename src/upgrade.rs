@@ -211,7 +211,7 @@ impl App {
 
 #[cfg(all(test, feature = "live-check"))]
 #[test]
-#[ignore = "use local verified 0.4.4 and 0.5.0 copies inside a new scratch directory"]
+#[ignore = "use verified previous and candidate copies inside a new scratch directory"]
 fn local_package_rollback() {
     use sha2::{Digest, Sha256};
     let old_path = PathBuf::from(std::env::var_os("STRATA_PREVIOUS_EXE").unwrap());
@@ -231,7 +231,8 @@ fn local_package_rollback() {
     fs::write(&sum, format!("{old_hash}  Strata.exe")).unwrap();
     let stage = Stage::write(&exe, &candidate).unwrap();
     unsafe {
-        assert_eq!(product(&exe).unwrap(), "0.4.4");
+        let previous_version = product(&exe).unwrap();
+        assert_ne!(previous_version, releases::LOCAL);
         assert_eq!(product(&stage.path).unwrap(), releases::LOCAL);
         assert_eq!(
             swap(&exe, &stage.path, &previous, || Err("synthetic failure")),
@@ -255,7 +256,7 @@ fn local_package_rollback() {
         swap(&exe, &previous, &selected, || Ok(())).unwrap();
         refresh_checksum(&exe, &new_hash, &old_hash);
         assert!(read_package(&exe).unwrap() == original);
-        assert_eq!(product(&exe).unwrap(), "0.4.4");
+        assert_eq!(product(&exe).unwrap(), previous_version);
         fs::remove_file(&selected).unwrap();
     }
     drop(stage);

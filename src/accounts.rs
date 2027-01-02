@@ -980,7 +980,11 @@ impl App {
                     #[cfg(test)]
                     watch.samples.push((obs.count, obs.unknown));
                     let was_reliable = watch.reliable();
-                    badge_changed |= watch.observe(&mut v.unread, obs.count, obs.unknown);
+                    let updated = watch.observe(&mut v.unread, obs.count, obs.unknown);
+                    badge_changed |= updated;
+                    if updated && kind == 0 && v.unread != 0 && watch.reliable() {
+                        self.extra.icons_state.reapply(id);
+                    }
                     if was_reliable != watch.reliable() {
                         tray_changed = true;
                         if obs.count.is_none() {

@@ -328,7 +328,7 @@ pub unsafe fn output_panel(bmp: HBITMAP, path: &std::path::Path) {
         .file_stem()
         .is_some_and(|s| s.to_string_lossy().starts_with("tray-"))
     {
-        (476, 200)
+        (meta.bmWidth, meta.bmHeight)
     } else {
         (1160, 770)
     };
@@ -494,6 +494,11 @@ fn render_panels() {
         app.cfg = json!({});
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("previews");
         fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Strata-256.png"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/strata-256.png")),
+        )
+        .unwrap();
         let shot = |app: &mut App, name: &str| {
             app.extra.preview = Some(dir.join(format!("{name}.png")));
             app.paint();
@@ -592,33 +597,57 @@ fn render_panels() {
         shot(&mut app, "sidebar-dark");
         app.cfg["theme"] = json!(1);
         shot(&mut app, "sidebar-light");
-        app.extra.fly.hover = Some(0);
-        app.extra.fly.rows = app.unread_order();
-        app.extra.fly.dpi = 192;
-        app.extra.fly.cap = 2;
-        let dc = GetDC(app.h);
-        let mem = CreateCompatibleDC(dc);
-        let bmp = CreateCompatibleBitmap(dc, 476, 200);
-        let prev = SelectObject(mem, bmp);
-        for (mode, name) in [(2, "tray-dark"), (1, "tray-light")] {
+        let card = |app: &mut App, name: &str, mode: i32, dpi: i32| {
             app.cfg["theme"] = json!(mode);
+            app.extra.fly.rows = app.unread_order();
+            app.extra.fly.cap = app.extra.fly.rows.len();
+            app.extra.fly.dpi = dpi;
+            let (width, height) = app.extra.fly.size();
+            let dc = GetDC(app.h);
+            let mem = CreateCompatibleDC(dc);
+            let bmp = CreateCompatibleBitmap(dc, width, height);
+            let prev = SelectObject(mem, bmp);
             PatBlt(
                 mem,
                 0,
                 0,
-                476,
-                200,
+                width,
+                height,
                 if mode == 2 { BLACKNESS } else { WHITENESS },
             );
             app.paint_fly_dc(mem);
             SelectObject(mem, prev);
             output_panel(bmp, &dir.join(format!("{name}.png")));
-            SelectObject(mem, bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            ReleaseDC(app.h, dc);
+        };
+        card(&mut app, "tray-dark", 2, 192);
+        card(&mut app, "tray-light", 1, 192);
+        let notes = app.cfg["notes"].clone();
+        app.cfg["notes"]["0-1"] =
+            json!({"name":"工作微信","mode":2,"path":dir.join("Strata-256.png")});
+        app.items[0].unread = 1;
+        app.items[1].unread = 0;
+        for (mode, name, dpi) in [
+            (2, "tray-single-dark", 192),
+            (1, "tray-single", 192),
+            (1, "tray-single-100", 96),
+            (1, "tray-single-125", 120),
+            (1, "tray-single-150", 144),
+        ] {
+            card(&mut app, name, mode, dpi);
         }
-        SelectObject(mem, prev);
-        DeleteObject(bmp);
-        DeleteDC(mem);
-        ReleaseDC(app.h, dc);
+        app.items[0].unread = 127;
+        app.items[1].unread = 12;
+        app.items[1].watch.unknown = false;
+        app.cfg["notes"]["0-1"]["name"] = json!("用于检查过长备注的超长账号名称");
+        app.extra.fly.hover = Some(tray::Hit::Later);
+        card(&mut app, "tray-counts-long", 1, 192);
+        app.cfg["notes"] = notes;
+        app.items[0].unread = 17;
+        app.items[1].unread = 1;
+        app.items[1].watch.unknown = true;
         app.extra.fly = Default::default();
         app.extra.menu = (140, 108);
         app.page = 4;
@@ -2338,6 +2367,10 @@ fn five_account_hotkeys_through_message_queue() {
     use std::sync::atomic::Ordering;
     unsafe {
         let mut app = Box::new(test_app());
+        // This fixture supplies fixed counts. Do not let a simultaneous
+        // first sample from the blank mock clients invalidate those counts.
+        // The separate live sampler tests cover stale/confirmed transitions.
+        app.cfg["badge"] = json!(false);
         let mut processes = vec![];
         let mut keys = vec![];
         let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
@@ -2399,6 +2432,7 @@ fn five_account_hotkeys_through_message_queue() {
                 assert_ne!(IsIconic(app.h), 0, "no tray means minimize");
             }
         }
+        assert!(app.items.iter().all(|v| v.watch.stale.is_none()));
         assert_eq!(app.unread_order(), vec![4, 3, 2, 1, 0]);
         assert!(app.restore_all());
         assert!(app.extra.bindings.0.is_empty());
