@@ -239,7 +239,7 @@ impl App {
         } else {
             for (r, a) in &self.hits {
                 if r.right - r.left > self.dpi() * 395 / 96
-                    || matches!(a, Action::Inert)
+                    || matches!(a, Action::Inert | Action::Dismiss)
                     || order.contains(a)
                 {
                     continue;

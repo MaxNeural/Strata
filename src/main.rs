@@ -49,6 +49,7 @@ mod shapes;
 mod shell_icons;
 mod shortcuts;
 mod sidebar;
+mod theme;
 mod tray;
 mod typography;
 mod ui;
@@ -136,6 +137,7 @@ enum Action {
     Prev,
     Next,
     Back,
+    Dismiss,
     HideClose,
     CombineTray,
 }
@@ -156,20 +158,6 @@ struct App {
     scroll: usize,
     tray: bool,
     icon: HICON,
-}
-unsafe fn reg_dword(key: &str, name: &str) -> u32 {
-    let mut val = 1u32;
-    let mut size = 4;
-    RegGetValueW(
-        HKEY_CURRENT_USER,
-        w(key).as_ptr(),
-        w(name).as_ptr(),
-        RRF_RT_REG_DWORD,
-        null_mut(),
-        &mut val as *mut _ as _,
-        &mut size,
-    );
-    val
 }
 use config::settings;
 impl App {
@@ -308,6 +296,7 @@ impl App {
         self.offset = 0;
     }
     unsafe fn replace_list(&mut self, next: Vec<Candidate>) {
+        self.extra.panel_press = None;
         self.list = next;
         self.extra
             .failed
@@ -340,6 +329,11 @@ impl App {
             return;
         }
         self.replace_list(next);
+        // A live scan can change the height of the management sheet
+        // without producing a WM_SIZE on the main window.
+        if matches!(self.page, 1 | 3) {
+            self.position_surface();
+        }
         self.hits.clear();
         self.hover = None;
         if matches!(
@@ -522,6 +516,12 @@ impl App {
         SetForegroundWindow(self.h);
     }
     unsafe fn action(&mut self, a: Action) {
+        self.extra.panel_press = None;
+        let a = if a == Action::Dismiss {
+            Action::Back
+        } else {
+            a
+        };
         self.cancel_route();
         self.extra.wx_recovery = None;
         if a == Action::Inert {
@@ -604,8 +604,13 @@ impl App {
                         if IsIconic(c.h) != 0 {
                             ShowWindowAsync(c.h, SW_RESTORE);
                         }
-                        SetForegroundWindow(c.h);
-                        return;
+                        if SetForegroundWindow(c.h) != 0 {
+                            return;
+                        }
+                        self.status = "无法切换到该窗口，请从任务栏打开后重试".into();
+                    } else {
+                        self.reload();
+                        self.status = "窗口已关闭或变化，已重新查找".into();
                     }
                 }
             }
@@ -844,7 +849,7 @@ impl App {
         }
         let themes = CreatePopupMenu();
         for (k, t) in ["跟随系统", "浅色", "深色"].iter().enumerate() {
-            let checked = if self.cfg["theme"].as_u64().unwrap_or(2) as usize % 3 == k {
+            let checked = if theme::mode(&self.cfg["theme"]) as usize == k {
                 MF_CHECKED
             } else {
                 0
@@ -977,13 +982,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             0
         }
         WM_CREATE => {
-            let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_WINDOW_CORNER_PREFERENCE as _,
-                &corner as *const _ as _,
-                std::mem::size_of_val(&corner) as _,
-            );
+            placement::configure_outline(h);
             0
         }
         WM_NCCALCSIZE => 0,
@@ -1062,6 +1061,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             desktop::resize(h, |app| app.extra.motion.begin());
             0
         }
+        WM_MOVING => {
+            // The shell takes over at a screen edge. Do not use the cursor
+            // for WM_SIZING or for programmatic window placement.
+            desktop::resize(h, |app| {
+                let mut cursor = POINT { x: 0, y: 0 };
+                if app.extra.motion.active && GetCursorPos(&mut cursor) != 0 {
+                    app.extra.motion.drop_point = Some(cursor);
+                }
+            });
+            DefWindowProcW(h, msg, a, b)
+        }
         WM_TIMER if a == motion::RESIZE_TIMER => {
             KillTimer(h, motion::RESIZE_TIMER);
             desktop::resize(h, |app| app.finish_pending_size());
@@ -1078,28 +1088,25 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             0
         }
         WM_SIZE => {
-            let mut draw = false;
-            if desktop::resize(h, |app| {
-                app.motion_size();
-                draw = app.extra.motion.active && app.page == 0 && IsIconic(h) == 0;
-            }) {
-                if draw && GetPropW(h, placement::DPI_PENDING).is_null() {
-                    // Update our rail/edges only, outside the mutable App
-                    // borrow. A recursive UpdateWindow can block on client
-                    // painting even if the child itself hasn't changed size.
-                    RedrawWindow(
-                        h,
-                        null(),
-                        null_mut(),
-                        RDW_UPDATENOW | RDW_NOERASE | RDW_NOCHILDREN,
-                    );
-                }
-            } else {
+            // motion_size invalidates only the exposed bands. Both the
+            // custom drag loop and the system move loop dispatch WM_PAINT.
+            // A synchronous redraw here blocks the next pointer sample and
+            // presents obsolete sizes while a client is still reflowing.
+            if !desktop::resize(h, |app| app.motion_size()) {
                 PostMessageW(h, EVENT, msg as _, b);
             }
             0
         }
-        WM_CLOSE | WM_SHOWWINDOW | WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+        WM_SETTINGCHANGE
+        | WM_THEMECHANGED
+        | WM_SYSCOLORCHANGE
+        | WM_DWMCOMPOSITIONCHANGED
+        | WM_FONTCHANGE => {
+            // WM_SETTINGCHANGE's string is valid only for this dispatch.
+            PostMessageW(h, EVENT, msg as _, 0);
+            DefWindowProcW(h, msg, a, b)
+        }
+        WM_CLOSE | WM_SHOWWINDOW | WM_DISPLAYCHANGE => {
             PostMessageW(h, EVENT, msg as _, b);
             0
         }
@@ -1310,6 +1317,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                         }
                         WM_SHOWWINDOW => app.layout(false),
                         WM_DPICHANGED => {
+                            app.extra.text_cache.release();
                             app.settle_display();
                         }
                         WM_EXITSIZEMOVE => {
@@ -1354,6 +1362,17 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                             }
                             app.layout(false)
                         }
+                        WM_SETTINGCHANGE
+                        | WM_FONTCHANGE
+                        | WM_THEMECHANGED
+                        | WM_SYSCOLORCHANGE
+                        | WM_DWMCOMPOSITIONCHANGED => {
+                            placement::configure_outline(h);
+                            app.extra.text_cache.release();
+                            app.refresh_windows_theme();
+                            app.sync_extra();
+                            app.refresh()
+                        }
                         _ => {
                             app.sync_extra();
                             app.refresh()
@@ -1383,6 +1402,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                     continue;
                 }
                 WM_TIMER if a == 1 => {
+                    app.refresh_windows_theme();
                     app.tick();
                     continue;
                 }
@@ -1474,22 +1494,21 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                     app.scroll_preferences(-i32::from(delta.signum()) * 56);
                     continue;
                 }
-                WM_MOUSEWHEEL
-                    if !matches!(app.page, 1 | 3) || {
-                        let mut pt = msg.pt;
-                        ScreenToClient(h, &mut pt);
-                        pt.x < app.side() * app.dpi() / 96
-                    } =>
-                {
+                WM_MOUSEWHEEL if app.page == 0 => {
                     if (a >> 16) as i16 > 0 {
                         app.scroll = app.scroll.saturating_sub(1)
                     } else {
-                        app.scroll += 1
+                        app.scroll = app.scroll.saturating_add(1)
                     }
                     app.refresh();
                     continue;
                 }
                 WM_MOUSEWHEEL if matches!(app.page, 1 | 3) => {
+                    let mut pt = msg.pt;
+                    ScreenToClient(h, &mut pt);
+                    if !app.panel_contains(pt) {
+                        continue;
+                    }
                     app.action(if (a >> 16) as i16 > 0 {
                         Action::Prev
                     } else {
@@ -1507,12 +1526,19 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                         .iter()
                         .rev()
                         .find(|(r, _)| PtInRect(r, p) != 0)
-                        .map(|(_, a)| *a);
+                        .map(|(_, a)| *a)
+                        .or_else(|| {
+                            (app.page != 0 && !app.hits.is_empty() && !app.panel_contains(p))
+                                .then_some(Action::Dismiss)
+                        });
                     if app.drag_message(m, over, p) {
                         continue;
                     }
+                    if app.page != 0 && !app.panel_pointer(m, over) {
+                        continue;
+                    }
                     app.set_hover(over);
-                    if over.is_some() && over != Some(Action::Inert) {
+                    if !matches!(over, None | Some(Action::Inert | Action::Dismiss)) {
                         SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                     }
                     if m == WM_RBUTTONUP {

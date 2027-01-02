@@ -1,5 +1,6 @@
 use super::*;
 mod resize;
+mod wechat;
 
 // These IDs are also the namespace of persistent account keys. Values 1 and
 // 2 are retired permanently. Never enumerate the backing table as a picker.
@@ -224,6 +225,7 @@ pub struct Hosted {
     activated: std::cell::Cell<bool>,
     pub unread: u32,
     pub chrome: chrome::Cache,
+    wechat_mask: Option<wechat::Mask>,
     last_size: (i32, i32, u32),
     last_origin: (i32, i32),
     last_fit: Option<std::time::Instant>,
@@ -428,6 +430,7 @@ impl Hosted {
             activated: Default::default(),
             unread: 0,
             chrome: Default::default(),
+            wechat_mask: None,
             last_size: (0, 0, 0),
             last_origin: (0, 0),
             last_fit: None,
@@ -544,10 +547,23 @@ impl Hosted {
         }
         self.park
     }
-    unsafe fn clip(&self, on: bool, w: i32, h: i32, dpi: u32) {
+    /// Measured client insets in host pixels, ordered left/top/right/bottom.
+    /// Excludes Strata's title and resize grips. No client query during paint.
+    pub(crate) fn wechat_insets(&self) -> [i32; 4] {
+        self.wechat_mask.map_or([0; 4], |mask| mask.insets)
+    }
+    unsafe fn clip(
+        &mut self,
+        on: bool,
+        w: i32,
+        h: i32,
+        dpi: u32,
+        measured: Option<[i32; 4]>,
+    ) -> bool {
         if !on || self.c.kind >= 5 {
+            self.wechat_mask = None;
             SetWindowRgn(self.frame, null_mut(), 0);
-            return;
+            return false;
         }
         // SetWindowRgn consumes frame-local pixels. Windows scales the
         // region of a system-aware child again when compositing it on a
@@ -557,14 +573,26 @@ impl Hosted {
         let px = |v: i32| ((v * native + host / 2) / host).max(0);
         let d = dpi.max(64) as i32;
         let r = px(14 * d / 96);
+        let zoomed = IsZoomed(self.main) != 0;
+        let crop = if self.c.kind == 0 {
+            let next = wechat::Layout {
+                frame: [self.last_size.0, self.last_size.1],
+                viewport: [w, h],
+                scale: [d, host, native],
+                zoomed,
+            }
+            .resolve(self.wechat_mask, measured);
+            if self.wechat_mask == Some(next) {
+                return false;
+            }
+            Some(next)
+        } else {
+            None
+        };
         // The client covers the full host frame. A hit on its HWND cannot
         // reach Strata's WM_NCHITTEST. Expose a slim, curved resize grip
         // without changing the actual layout or size of the chat window.
-        let grip = if IsZoomed(self.main) == 0 {
-            (3 * d / 96).max(2)
-        } else {
-            0
-        };
+        let grip = if !zoomed { (3 * d / 96).max(2) } else { 0 };
         let mask = CreateRoundRectRgn(
             0,
             0,
@@ -574,19 +602,37 @@ impl Hosted {
             2 * r,
         );
         if mask.is_null() {
-            return;
+            return false;
+        }
+        // Intersect with the actual client area, preserving the existing
+        // rounded grip and title cutouts. Only our frame gets a region.
+        if let Some(crop) = crop {
+            if !crop.intersect(mask) {
+                DeleteObject(mask);
+                return false;
+            }
         }
         // Leave one continuous Strata caption above native interactive controls.
         for [left, top, right, bottom] in chrome::Title::new(self.c.kind, w, d).holes() {
             let rect = CreateRectRgn(px(left), px(top), px(right), px(bottom));
-            if !rect.is_null() {
-                CombineRgn(mask, mask, rect, RGN_DIFF);
-                DeleteObject(rect);
+            if rect.is_null() {
+                DeleteObject(mask);
+                return false;
+            }
+            let result = CombineRgn(mask, mask, rect, RGN_DIFF);
+            DeleteObject(rect);
+            if result == RGN_ERROR {
+                // Do not cache an incomplete title region.
+                DeleteObject(mask);
+                return false;
             }
         }
         if SetWindowRgn(self.frame, mask, 0) == 0 {
             DeleteObject(mask);
+            return false;
         }
+        self.wechat_mask = crop;
+        true
     }
     pub unsafe fn layout(&mut self, r: RECT, selected: bool) {
         self.place_frame(r, selected, false);
@@ -653,6 +699,9 @@ impl Hosted {
             return;
         }
         let active = selected && IsIconic(self.main) == 0 && IsWindowVisible(self.main) != 0;
+        if !active {
+            self.wechat_mask = None;
+        }
         // Keep background clients untouched during same-scale resizes.
         // A minimized main window has no useful target rectangle.
         let minimized = IsIconic(self.main) != 0;
@@ -709,6 +758,7 @@ impl Hosted {
             if GetParent(self.frame) != container {
                 self.shown = false;
                 self.last_size = (0, 0, 0);
+                self.wechat_mask = None;
                 return;
             }
         }
@@ -758,6 +808,7 @@ impl Hosted {
         ) == 0
         {
             self.last_size = (0, 0, 0);
+            self.wechat_mask = None;
             return;
         }
         self.last_size = (width, height, dpi);
@@ -767,7 +818,12 @@ impl Hosted {
         }
         #[cfg(all(test, feature = "live-check"))]
         let t1 = std::time::Instant::now();
-        self.clip(active, width, height, dpi);
+        // A cross-process resize may finish later. During motion, reuse the
+        // last margins at this scale and never wait for the client.
+        let probe = active && self.c.kind == 0 && !resizing;
+        if !probe {
+            self.clip(active, width, height, dpi, None);
+        }
         #[cfg(all(test, feature = "live-check"))]
         let t2 = std::time::Instant::now();
         let deferred = simple && supported(self.c.kind) && {
@@ -799,6 +855,10 @@ impl Hosted {
             if !old.is_null() {
                 SetThreadDpiAwarenessContext(old);
             }
+        }
+        if probe {
+            let measured = wechat::measure(self.c.h, self.frame, dpi);
+            self.clip(true, width, height, dpi, measured);
         }
         #[cfg(all(test, feature = "live-check"))]
         let t3 = std::time::Instant::now();
@@ -879,7 +939,7 @@ impl Hosted {
             return false;
         }
         self.last_origin = (left, top);
-        self.clip(true, right - left, h, d as u32);
+        self.clip(true, right - left, h, d as u32, None);
         RedrawWindow(
             self.frame,
             null(),
@@ -976,7 +1036,20 @@ impl Hosted {
         }
         let mut client: RECT = zeroed();
         let mut frame: RECT = zeroed();
-        if GetWindowRect(h, &mut client) == 0 || GetWindowRect(self.frame, &mut frame) == 0 {
+        // Get both rectangles in one snapshot instead of doing an extra
+        // cross-process query on every maintenance tick. Qt can change
+        // its client margins without moving the outer HWND at all.
+        let snapshot = if self.shown && self.c.kind == 0 {
+            wechat::snapshot(h)
+        } else {
+            None
+        };
+        if let Some(info) = &snapshot {
+            client = info.rcWindow;
+        } else if GetWindowRect(h, &mut client) == 0 {
+            return;
+        }
+        if GetWindowRect(self.frame, &mut frame) == 0 {
             return;
         }
         let displaced = client.left != frame.left || client.top != frame.top;
@@ -984,6 +1057,26 @@ impl Hosted {
         let dh = (client.bottom - client.top) - (frame.bottom - frame.top);
         let resize = dw.unsigned_abs() > 1 || dh.unsigned_abs() > 1;
         if !displaced && !resize {
+            if let Some(info) = snapshot {
+                let (width, height, dpi) = self.last_size;
+                let measured = wechat::insets(frame, &info, dpi);
+                let prior = self.wechat_insets();
+                if self.clip(true, width, height, dpi, measured) {
+                    // The async client resize just completed, or Qt
+                    // re-evaluated its non-client area. Expose the host
+                    // background and repaint any newly visible child pixels.
+                    if self.wechat_insets() != prior {
+                        self.chrome.retry();
+                    }
+                    InvalidateRect(self.main, null(), 0);
+                    RedrawWindow(
+                        self.frame,
+                        null(),
+                        null_mut(),
+                        RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
+                    );
+                }
+            }
             return;
         }
         // Offer a genuine WeCom side-panel request to fit_panel first.
@@ -1134,6 +1227,7 @@ impl Hosted {
             if GetWindowLongW(self.c.h, GWL_STYLE) as u32 & WS_VISIBLE == 0 {
                 ShowWindowAsync(self.c.h, SW_SHOWNOACTIVATE);
             }
+            self.wechat_mask = None;
             self.last_size = (0, 0, 0);
         }
     }

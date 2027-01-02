@@ -39,9 +39,16 @@
 | `.\build.ps1 -ClientCheck ding_entry` | 实测钉钉入口，必要时启动已安装的钉钉 |
 | `.\build.ps1 -ClientCheck interactive -Clients weixin,wecom` | 提供约 150 秒的手动输入测试，结束时恢复独立窗口 |
 
+### 微信边缘与钉钉头像
+
+| 命令 | 检查范围 |
+| --- | --- |
+| `.\build.ps1 -ClientCheck 'mounted_checks::edges::mounted_edges'` | 观察已接入窗口的边缘与裁剪范围，测试时保持目标窗口可见 |
+| `.\build.ps1 -ClientCheck 'mounted_checks::ding_portrait'` | 检查钉钉头像识别范围，避免混淆个人头像与企业图标 |
+
 ## 验证本地升级
 
-在两个新目录里分别解压上一版 0.5.1 和本次 0.5.2 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
+在两个新目录里分别解压上一版 0.5.2 和本次 0.5.3 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
 
 ```powershell
 $env:STRATA_PREVIOUS_EXE = (Resolve-Path -LiteralPath '.\dist\old\Strata.exe').Path

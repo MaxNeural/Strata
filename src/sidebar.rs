@@ -124,6 +124,7 @@ impl App {
         // Visible surfaces will be repainted by the restore/layout event.
         self.extra.motion.invalidate();
         self.extra.badge_backgrounds.clear();
+        self.extra.text_cache.release();
         if let Some(pending) = self.extra.pending_rail.as_mut() {
             pending.artwork = None;
         }

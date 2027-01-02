@@ -133,6 +133,7 @@ unsafe fn system_templates(bank: &mut Vec<Glyph>) {
             }
         }
     }
+    text.release();
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);

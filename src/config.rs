@@ -78,14 +78,7 @@ fn parse(path: &Path) -> Option<Value> {
 // guesses, or startup permissions are taken from a file beside the EXE.
 fn convert(old: &Value, rust: bool) -> Value {
     let mut out = json!({});
-    if let Some(theme) = old["theme"].as_u64().filter(|v| *v <= 2).or_else(|| {
-        match old["theme"].as_str()?.to_ascii_lowercase().as_str() {
-            "system" | "auto" => Some(0),
-            "light" => Some(1),
-            "dark" => Some(2),
-            _ => None,
-        }
-    }) {
+    if let Some(theme) = theme::stored_mode(&old["theme"]) {
         out["theme"] = json!(theme)
     }
     let aliases = if rust {

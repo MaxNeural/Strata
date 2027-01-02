@@ -2,6 +2,14 @@
 
 [使用说明](./docs/USAGE.md) · [查看发行版](https://github.com/MaxNeural/Strata/releases)
 
+## 0.5.3 微信边框、系统主题与钉钉头像
+
+[下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.3) · [与 0.5.2 比较](https://github.com/MaxNeural/Strata/compare/v0.5.2...v0.5.3)
+
+- 修复普通窗口左上角的重复圆角和微信两侧、底部多余的边框。调整大小、切换屏幕或还原后重新测量。
+- 跟随 Windows 应用模式时，设置页会显示当前系统主题。已保存的手动浅色或深色选择继续生效。
+- 改进钉钉个人头像识别，减少把企业标志显示成账号头像的情况。修复面板切换时旧按钮残影，优化小窗口里的文字和间距。
+
 ## 0.5.2 修复跨屏后聊天窗口错位
 
 [下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.2) · [与 0.5.1 比较](https://github.com/MaxNeural/Strata/compare/v0.5.1...v0.5.2)

@@ -4,6 +4,7 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 pub const COLORS: [u32; 6] = [0x08775b, 0x405da9, 0xad6044, 0x9463ac, 0xa43662, 0x455a69];
 #[derive(Default)]
 pub struct Extra {
+    pub windows_theme: theme::Windows,
     pub memory: budget::System,
     pub observer_timer: Option<Instant>,
     pub local_images: avatar::LocalImages,
@@ -29,6 +30,8 @@ pub struct Extra {
     pub elevated: std::collections::HashSet<(usize, u32, u64)>,
     pub drag: Option<accounts::Drag>,
     pub pressed_toggle: Option<POINT>,
+    pub panel_press: Option<Action>,
+    pub wait_paint: Option<(usize, u64)>,
     pub focus: Option<Action>,
     pub change_order: bool,
     pub bindings: shortcuts::Bindings,
@@ -353,7 +356,11 @@ impl App {
                 self.layout(true)
             } else if matches!(self.page, 1 | 3) || self.page == 0 && self.items.is_empty() {
                 self.refresh_candidates(current);
-                if self.page == 3 {
+                // Probe new windows promptly, but repaint the countdown only
+                // when the visible second changes.
+                let stamp = (kind, start.elapsed().as_secs());
+                if self.page == 3 && self.extra.wait_paint != Some(stamp) {
+                    self.extra.wait_paint = Some(stamp);
                     self.refresh();
                 }
             }

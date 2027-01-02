@@ -60,6 +60,9 @@ impl Travel {
             return false;
         }
         desktop::resize(h, |app| {
+            if app.extra.motion.active {
+                app.extra.motion.drop_point = Some(point);
+            }
             // The cached origin belongs to the old monitor until the
             // pending resize has run. Anchoring to it here can trigger a
             // second cross-process move on each pointer sample.

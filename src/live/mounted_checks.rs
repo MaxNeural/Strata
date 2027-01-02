@@ -8,6 +8,7 @@ const PAINTED: u32 = WM_APP + 208;
 
 mod acceptance;
 mod displays;
+mod edges;
 mod slide_checks;
 mod surfaces;
 
@@ -502,6 +503,38 @@ fn passive() {
 
 // Diagnose mismatches between the DPI of a parked WeChat HWND and the
 // painted navigation column, without saving pixels or reading conversations.
+#[test]
+#[ignore = "read-only DingTalk account header on a running Strata"]
+fn ding_portrait() {
+    unsafe {
+        init();
+        let main = FindWindowW(w(CLASS).as_ptr(), null());
+        assert!(!main.is_null());
+        let mut list = (pid(main), Vec::<(usize, HWND)>::new());
+        EnumWindows(Some(collect_hosted), &mut list as *mut _ as _);
+        let mut seen = 0;
+        for (k, h) in list.1 {
+            if k != 3 || pid(GetParent(h)) != list.0 {
+                continue;
+            }
+            let region = access::profile(h, pid(h), k).and_then(|p| p.region);
+            let nav = access::Navigation::default();
+            let image = badge::read(h, k, None, true, nav, true).unwrap();
+            let cached = badge::read(h, k, region, true, nav, true).unwrap();
+            println!(
+                "ding ui_region={region:?} initial={:?} refresh={:?} count={:?}/{:?}",
+                image.avatar_area, cached.avatar_area, image.count, cached.count
+            );
+            for area in [image.avatar_area, cached.avatar_area] {
+                let [_, y, size] = area.expect("no avatar detected");
+                assert!(y + size / 2 < 48, "expected the upper account portrait");
+            }
+            seen += 1;
+        }
+        assert!(seen > 0);
+    }
+}
+
 #[test]
 #[ignore = "read-only WeChat rail geometry on a running Strata"]
 fn rail_scale() {

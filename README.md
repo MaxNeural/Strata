@@ -1,8 +1,8 @@
 ![Strata · 在一个窗口里切换微信、企业微信和钉钉](./previews/strata-overview.svg)
 
 <p align="center">
-  <strong><a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.2/Strata-0.5.2-win64.zip">下载 Strata v0.5.2 · Windows 11 x64</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.2/Strata-0.5.2-win64.zip.sha256">SHA-256</a>
+  <strong><a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip">下载 Strata v0.5.3 · Windows 11 x64</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip.sha256">SHA-256</a>
   &nbsp; · &nbsp; <a href="./docs/USAGE.md#升级与回退">从旧版升级</a>
   &nbsp; · &nbsp; <a href="./docs/PREVIEW.md">界面预览</a>
 </p>
@@ -11,15 +11,15 @@
 
 登录、聊天和收发文件都在原生客户端完成。需要把其中一个窗口单独放在副屏时，右键账号，选择「弹出窗口」。
 
-## v0.5.2 修复跨屏后聊天窗口错位
+## v0.5.3 微信边框、系统主题与钉钉头像
 
-把 Strata 从高缩放主屏拖到较窄的副屏时，聊天区会随侧栏重新对齐，减少中间留白和右侧内容被截断的情况。
+微信接入后，Strata 会按实际边缘调整裁剪，减少左侧白条和右下角重复边线。颜色模式选「跟随系统」后，Strata 会随 Windows 应用模式切换。
 
-[发行说明](https://github.com/MaxNeural/Strata/releases/tag/v0.5.2) · [版本记录](./CHANGELOG.md) · [测试与局限](./docs/PERFORMANCE.md) · [使用说明](./docs/USAGE.md)
+[发行说明](https://github.com/MaxNeural/Strata/releases/tag/v0.5.3) · [版本记录](./CHANGELOG.md) · [测试与局限](./docs/PERFORMANCE.md) · [使用说明](./docs/USAGE.md)
 
 ## 第一次使用
 
-1. **下载并解压** [Strata-0.5.2-win64.zip](https://github.com/MaxNeural/Strata/releases/download/v0.5.2/Strata-0.5.2-win64.zip) 到固定文件夹。双击 `Strata.exe` 即可运行。发行页的 `Source code` 供自行编译使用。
+1. **下载并解压** [Strata-0.5.3-win64.zip](https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip) 到固定文件夹。双击 `Strata.exe` 即可运行。发行页的 `Source code` 供自行编译使用。
 2. **打开聊天主窗口**。登录已安装的微信、企业微信或钉钉。Strata 默认由你选择接入哪些窗口，登录页、会议和文档会保持独立。
 3. **点「一键接入」** 收纳已找到的主窗口。只想接入一部分，点「选择账号」。以后也可以点左侧「添加账号」继续接入。
 

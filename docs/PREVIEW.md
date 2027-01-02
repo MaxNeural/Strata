@@ -1,4 +1,4 @@
-# Strata v0.5.2 界面预览
+# Strata v0.5.3 界面预览
 
 [项目首页](../README.md) · [使用指南](./USAGE.md) · [下载便携版](https://github.com/MaxNeural/Strata/releases/latest)
 
@@ -43,7 +43,7 @@
 | --- | --- |
 | [![常用设置浅色版](../previews/settings-light.png)](../previews/settings-light.png) | [![常用设置深色版](../previews/settings.png)](../previews/settings.png) |
 
-[尚未保存的修改](../previews/settings-pending.png) · [窗口行为](../previews/keys.png) · [版本与本地升级](../previews/about-light.png)
+[跟随系统](../previews/settings-system.png) · [尚未保存的修改](../previews/settings-pending.png) · [窗口行为](../previews/keys.png) · [版本与本地升级](../previews/about-light.png)
 
 ## 找回一个窗口
 

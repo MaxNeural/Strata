@@ -378,7 +378,7 @@ impl Canvas<'_> {
         self.hits.push((self.rect(x, y, w, h), a))
     }
     unsafe fn btn(&mut self, a: Action, s: &str, x: i32, y: i32, w: i32, h: i32, mode: u8) {
-        let over = self.hover == Some(a) && a != Action::Back;
+        let over = self.hover == Some(a);
         if mode <= 1 || over {
             self.panel(
                 x,
@@ -386,7 +386,13 @@ impl Canvas<'_> {
                 w,
                 h,
                 h / 2,
-                if mode == 1 {
+                if mode == 1 && over {
+                    if self.fg > 0x888888 {
+                        0x96ecdf
+                    } else {
+                        0x005e57
+                    }
+                } else if mode == 1 {
                     self.accent
                 } else if over {
                     self.soft
@@ -512,15 +518,6 @@ impl Canvas<'_> {
     }
 }
 impl App {
-    pub unsafe fn dark(&self) -> bool {
-        let mode = self.preference("theme").as_u64().unwrap_or(2) % 3;
-        mode == 2
-            || mode == 0
-                && reg_dword(
-                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                    "AppsUseLightTheme",
-                ) == 0
-    }
     pub unsafe fn paint_fly(&self) {
         let f = &self.extra.fly;
         if f.window.is_null() {
@@ -897,7 +894,11 @@ impl App {
         // too. Fill them with the same tint as the caption, including the
         // cached surface used during live resizing.
         let title_bg = self.caption_background(bg);
-        let frame_bg = if self.page == 0 { title_bg } else { bg };
+        let frame_bg = if self.page == 0 || !self.extra.surface.sheet.is_null() {
+            title_bg
+        } else {
+            bg
+        };
         if !rail_only {
             if preparing {
                 // This offscreen layer is sampled only at the avatar and
@@ -1389,7 +1390,6 @@ impl App {
         }
         if self.page != 0 {
             cv.hits.clear();
-            cv.hit(Back, 0, 0, width, height);
             let tint = CreateCompatibleDC(dc);
             let pix = CreateCompatibleBitmap(dc, 1, 1);
             let prev = SelectObject(tint, pix);
@@ -1399,7 +1399,14 @@ impl App {
                     dc,
                     0,
                     0,
-                    r.right,
+                    // With a live child the dialog shade already covers
+                    // its frame. Tinting the whole HWND darkens the exposed
+                    // grips and caption twice.
+                    if self.extra.surface.shade.is_null() {
+                        r.right
+                    } else {
+                        sw * d / 96
+                    },
                     r.bottom,
                     tint,
                     0,
@@ -1495,6 +1502,9 @@ impl App {
                         let hint = if let Some((k, start)) = self.extra.wait {
                             let left =
                                 launch::deadline(k).saturating_sub(start.elapsed().as_secs());
+                            let elapsed = (launch::deadline(k) - left) * 384 / launch::deadline(k);
+                            cv.panel(l, y + 85, 384, 3, 1, line);
+                            cv.panel(l, y + 85, elapsed.max(3) as i32, 3, 1, accent);
                             format!(
                                 "等待{}主窗口 · 还剩 {} 分 {:02} 秒",
                                 APPS[k].0,
@@ -1512,7 +1522,7 @@ impl App {
                             },
                             l,
                             y + 54,
-                            385,
+                            if self.extra.wait.is_some() { 280 } else { 384 },
                             13,
                             muted,
                             false,
@@ -1521,13 +1531,18 @@ impl App {
                             let s = APPS[i].0;
                             let xx = l;
                             let yy = y + 92 + row as i32 * 58;
+                            let waiting = self.extra.wait.is_some_and(|(k, _)| k == i);
+                            let busy = self
+                                .extra
+                                .wait
+                                .is_some_and(|(k, t)| k == i && t.elapsed().as_secs() < 8);
                             cv.panel(
                                 xx,
                                 yy,
                                 384,
                                 48,
                                 12,
-                                if self.hover == Some(Platform(i)) {
+                                if waiting || self.hover == Some(Platform(i)) {
                                     soft
                                 } else {
                                     side
@@ -1535,19 +1550,22 @@ impl App {
                             );
                             cv.logo(i, xx + 16, yy + 12, 24);
                             cv.text(s, xx + 50, yy + 11, 130, 14, fg, true);
-                            let count = self.list.iter().filter(|c| c.kind == i).count();
-                            let hint = if self
-                                .extra
-                                .wait
-                                .is_some_and(|(k, t)| k == i && t.elapsed().as_secs() >= 8)
-                            {
+                            let mut candidates = self.list.iter().filter(|c| c.kind == i);
+                            let first = candidates.next().map(Candidate::identity);
+                            let count = usize::from(first.is_some()) + candidates.count();
+                            let hint = if waiting && !busy {
                                 "重新检测并重试 →".into()
-                            } else if self.extra.wait.is_some_and(|(k, _)| k == i) {
+                            } else if busy {
                                 "等待主窗口…".into()
                             } else if self.extra.retry_launch == Some(i) && count == 0 {
                                 "重试 →".into()
                             } else if count > 1 {
                                 format!("{count} 个窗口 · 选择")
+                            } else if first.is_some_and(|key| self.extra.elevated.contains(&key)) {
+                                "需要管理员权限 →".into()
+                            } else if first.is_some_and(|key| self.extra.failed.contains_key(&key))
+                            {
+                                "重新接入 →".into()
                             } else if count == 1 {
                                 "直接接入 →".into()
                             } else if self.items.iter().any(|v| v.c.kind == i) {
@@ -1560,20 +1578,24 @@ impl App {
                             } else {
                                 "启动或唤醒 →".into()
                             };
-                            cv.text(
+                            cv.label(
                                 &hint,
-                                xx + 235,
-                                yy + 12,
-                                143,
+                                xx + 222,
+                                yy,
+                                154,
+                                48,
                                 12,
-                                if count > 0 || self.extra.retry_launch == Some(i) {
+                                if waiting || count > 0 || self.extra.retry_launch == Some(i) {
                                     accent
                                 } else {
                                     muted
                                 },
                                 false,
+                                true,
                             );
-                            cv.hit(Platform(i), xx, yy, 384, 48)
+                            if !busy {
+                                cv.hit(Platform(i), xx, yy, 384, 48)
+                            }
                         }
                         cv.panel(l, y + 270, 384, 28, 7, side);
                         cv.text(
@@ -1613,14 +1635,18 @@ impl App {
                             false,
                         );
                         cv.btn(Refresh, "刷新发现", l, b - 60, 84, 38, 2);
-                        cv.btn(Back, "完成", l + 300, b - 60, 84, 38, 0);
+                        if self.extra.wait.is_some() {
+                            cv.btn(Back, "停止并返回", l + 276, b - 60, 108, 38, 0);
+                        } else {
+                            cv.btn(Back, "完成", l + 300, b - 60, 84, 38, 0);
+                        }
                     }
                     let extra = if manage { self.items.len() } else { 0 };
                     let total = self.list.len() + extra;
                     let slots = if manage {
                         self.manage_slots()
                     } else {
-                        ((hh - 460) / 60).max(1) as usize
+                        self.add_slots()
                     };
                     self.offset = self.offset.min(total.saturating_sub(slots));
                     if total > slots {
@@ -1645,17 +1671,16 @@ impl App {
                     if total == 0 {
                         cv.label(
                             if manage {
-                                "未发现窗口，可点「刷新列表」或「添加账号」"
+                                "还没有可管理的窗口，请先添加账号"
+                            } else if self.extra.wait.is_some() {
+                                "正在查找主窗口，打开后会自动接入"
+                            } else if !self.items.is_empty() {
+                                "当前没有其他可接入的聊天窗口"
                             } else {
-                                "暂无独立窗口，登录后可点「刷新发现」。"
+                                "请先打开聊天主窗口，再点击「刷新发现」"
                             },
                             l,
-                            start
-                                + if manage {
-                                    10
-                                } else {
-                                    ((hh - 470) / 2).clamp(0, 48)
-                                },
+                            start + 12,
                             ww - 48,
                             30,
                             13,
@@ -1945,6 +1970,22 @@ impl App {
                     true,
                 )
             }
+        } else if !self.status.is_empty() && self.items.is_empty() {
+            // A compact rail cannot fit a diagnostic. Use the unobstructed
+            // welcome area instead of painting over the add-account action.
+            let left = (width + sw) / 2 - 220;
+            cv.panel(left, height / 2 + 136, 440, 36, 12, soft);
+            cv.label(
+                &self.status,
+                left + 8,
+                height / 2 + 136,
+                424,
+                36,
+                13,
+                accent,
+                false,
+                true,
+            );
         } else if !self.status.is_empty() {
             cv.label(
                 &self.status,

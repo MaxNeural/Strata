@@ -69,6 +69,51 @@ impl Bounds {
     }
 }
 impl App {
+    // A very wide high-DPI window can never place a majority of its pixels
+    // on a narrow portrait display. Windows then sends no DPI change at all.
+    // Resolve that ambiguity at release, never in the mouse-move hot path.
+    unsafe fn finish_oversized_drop(&mut self) {
+        let Some(point) = self.extra.motion.drop_point.take() else {
+            return;
+        };
+        let h = self.h;
+        let to = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
+        if to.is_null() || IsZoomed(h) != 0 || to == MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+        {
+            return;
+        }
+        let mut r = zeroed();
+        let mut m = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as _,
+            ..zeroed()
+        };
+        let (mut d, mut y) = (0, 0);
+        if GetWindowRect(h, &mut r) == 0
+            || GetMonitorInfoW(to, &mut m) == 0
+            || GetDpiForMonitor(to, MDT_EFFECTIVE_DPI, &mut d, &mut y) != 0
+            || PtInRect(&m.rcWork, point) == 0
+            || PtInRect(&r, point) == 0
+        {
+            return;
+        }
+        let Some(fit) = dropped_bounds(r, m.rcWork, point, GetDpiForWindow(h) as i32, d as i32)
+        else {
+            return;
+        };
+        if SetWindowPos(
+            h,
+            null_mut(),
+            fit.x,
+            fit.y,
+            fit.width,
+            fit.height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_NOCOPYBITS,
+        ) != 0
+        {
+            SetPropW(h, DPI_PENDING, 1usize as _);
+        }
+    }
+
     pub(super) unsafe fn finish_native_move(&mut self) {
         let interrupted = self.extra.motion.active;
         if interrupted {
@@ -86,14 +131,16 @@ impl App {
     pub(super) unsafe fn settle_display(&mut self) -> bool {
         let h = self.h;
         if self.extra.motion.active
-            || GetPropW(h, DPI_PENDING).is_null()
             || self.extra.presence.hidden.is_some()
             || IsIconic(h) != 0
             || IsWindowVisible(h) == 0
         {
             return false;
         }
-        RemovePropW(h, DPI_PENDING);
+        self.finish_oversized_drop();
+        if RemovePropW(h, DPI_PENDING).is_null() {
+            return false;
+        }
         if IsZoomed(h) == 0 {
             let mut r: RECT = zeroed();
             let mut m: MONITORINFO = zeroed();
@@ -157,6 +204,53 @@ impl App {
             self.save()
         }
     }
+}
+fn dropped_bounds(r: RECT, work: RECT, point: POINT, from: i32, to: i32) -> Option<Bounds> {
+    let width = r.right - r.left;
+    let height = r.bottom - r.top;
+    if from <= to || to < 96 || width <= work.right - work.left && height <= work.bottom - work.top
+    {
+        return None;
+    }
+    let scale =
+        |v: i32| ((i64::from(v) * i64::from(to) + i64::from(from) / 2) / i64::from(from)) as i32;
+    Some(
+        Bounds {
+            x: point.x - scale(point.x - r.left),
+            y: point.y - scale(point.y - r.top),
+            width: scale(width),
+            height: scale(height),
+            max: false,
+        }
+        .fit(work, to),
+    )
+}
+
+#[test]
+fn wide_drag_to_portrait_monitor_does_not_require_a_dpi_message() {
+    let work = RECT {
+        left: -1080,
+        top: 584,
+        right: 0,
+        bottom: 2456,
+    };
+    let point = POINT { x: -1030, y: 1150 };
+    let r = RECT {
+        left: -1080,
+        top: 1135,
+        right: 1920,
+        bottom: 3039,
+    };
+    let fit = dropped_bounds(r, work, point, 192, 96).unwrap();
+    assert_eq!((fit.x, fit.width, fit.height), (-1080, 1080, 952));
+    assert!(fit.y >= 584 && fit.y + fit.height <= 2456);
+    assert!(dropped_bounds(r, work, point, 96, 96).is_none());
+    let narrow = RECT {
+        right: -120,
+        bottom: 2000,
+        ..r
+    };
+    assert!(dropped_bounds(narrow, work, point, 192, 96).is_none());
 }
 pub unsafe fn limit(h: HWND, info: &mut MINMAXINFO) {
     let d = GetDpiForWindow(h).max(96) as i32;
@@ -287,6 +381,23 @@ fn fit_small_work_areas() {
         assert!(w * 96 / s >= 880 && h * 96 / s >= 640 && s <= d);
     }
     assert_eq!(scale_for(2320, 1540, 192), 192);
+}
+
+// The host owns its outline, including the square maximized shape. Leaving
+// a system border behind the region exposes a second, smaller arc at the
+// corners. Both attributes are optional on older Windows builds.
+pub(super) unsafe fn configure_outline(h: HWND) {
+    for (attribute, value) in [
+        (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32),
+    ] {
+        DwmSetWindowAttribute(
+            h,
+            attribute as _,
+            std::ptr::from_ref(&value).cast(),
+            size_of::<u32>() as _,
+        );
+    }
 }
 
 impl App {

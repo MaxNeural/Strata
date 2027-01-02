@@ -65,7 +65,13 @@ Strata 根据客户端已绘制的局部角标、可访问性信息和系统通�
 
 ## 保存设置和开机启动
 
-颜色模式、账号侧栏、未读检测、开机启动、自动接入和全局快捷键都在设置首页。修改后点「完成」保存，点「取消」放弃。颜色模式只改变 Strata，原生聊天窗口保留自己的主题。
+颜色模式、账号侧栏、未读检测、开机启动、自动接入和全局快捷键都在设置首页。修改后点「完成」保存，点「取消」放弃。
+
+### 让颜色随系统切换
+
+Strata 默认跟随 Windows 应用模式。升级后仍会沿用手动选过的颜色。需要联动时，在 Strata 和支持此功能的客户端分别选择一次「跟随系统」。以后切换 Windows 应用模式即可。Strata 不改写 Windows 设置，也不会强行替换客户端主题。
+
+### 开机启动与接入
 
 - **开机自动启动**决定登录 Windows 后是否运行当前目录下的 Strata。默认关闭，开启后使用当前用户的 `Run` 启动项。
 - **启动时自动接入**决定 Strata 打开时是否收纳已经登录且可识别的主窗口。客户端稍后才完成登录时，可再点「添加账号」。只想临时接入一次，可在 Strata 完全退出后运行 `.\Strata.exe --attach-running`。
@@ -73,12 +79,12 @@ Strata 根据客户端已绘制的局部角标、可访问性信息和系统通�
 
 ## 升级与回退
 
-### 从旧版升级到 0.5.2
+### 从旧版升级到 0.5.3
 
-1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.2 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.2) 下载 `Strata-0.5.2-win64.zip`，**先解压到另一个文件夹**。
+1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.3 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.3) 下载 `Strata-0.5.3-win64.zip`，**先解压到另一个文件夹**。
 2. 在正在运行的旧版中打开「设置 → 关于 → 本地升级」，选择刚解压出的 `Strata.exe`。旁边要保留配套的 `Strata.exe.sha256`。
 3. 核对来源、目标版本和校验值，确认升级。Strata 会先弹出已接入的窗口，再替换程序、重启并尝试接回原来的窗口。聊天客户端请保持登录。
-4. 打开「设置 → 关于」，确认显示 **Strata v0.5.2**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
+4. 打开「设置 → 关于」，确认显示 **Strata v0.5.3**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
 
 ### 手动替换或回退
 
@@ -87,10 +93,10 @@ Strata 根据客户端已绘制的局部角标、可访问性信息和系统通�
 <details>
 <summary>如何核对下载文件</summary>
 
-在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.2/Strata-0.5.2-win64.zip.sha256)中开头的 64 位摘要对照。
+在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip.sha256)中开头的 64 位摘要对照。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Strata-0.5.2-win64.zip
+Get-FileHash -Algorithm SHA256 .\Strata-0.5.3-win64.zip
 ```
 
 ZIP 旁边的 `.zip.sha256` 用于核对下载，包内的 `Strata.exe.sha256` 用于程序内升级，两份摘要对应不同文件。只接受来自可信发布页的文件。这个发行包没有配置在线更新服务。

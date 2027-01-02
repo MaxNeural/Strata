@@ -4,6 +4,8 @@ pub struct Observation {
     pub count: Option<u32>,
     pub unknown: bool,
     pub avatar: Vec<u32>,
+    #[cfg(test)]
+    pub(crate) avatar_area: Option<[usize; 3]>,
     pub(crate) ding_anchor: Option<[i32; 4]>,
 }
 fn delta(a: u32, b: u32) -> i32 {
@@ -183,6 +185,7 @@ pub fn inspect_region(
     }
     let at = |x: usize, y: usize| p[y * w + x];
     let mut best = (0, 0, 0, 0);
+    let mut account = (0, 0, 0, 0);
     // Match a compact, textured square bounded by the flat navigation rail.
     if avatar && region.is_none() {
         for top in (4..55).step_by(2) {
@@ -213,8 +216,17 @@ pub fn inspect_region(
                         }
                     }
                     let score = ink + texture / 2 - outside * 3;
-                    if ink >= 38 && texture >= 6 && score > best.0 {
-                        best = (score, left, top, n)
+                    if ink >= 38 && texture >= 6 {
+                        let candidate = (score, left, top, n);
+                        if score > best.0 {
+                            best = candidate;
+                        }
+                        // DingTalk can show two stacked squares: the personal
+                        // portrait in the title row and a higher-contrast
+                        // organization logo directly above Messages.
+                        if kind == 3 && top + n <= 48 && score > account.0 {
+                            account = candidate;
+                        }
                     }
                 }
             }
@@ -227,13 +239,6 @@ pub fn inspect_region(
     }
     let (_, left, top, n) = best;
     let (cx, bottom) = if best.0 >= 42 {
-        if avatar {
-            for y in 0..40 {
-                for x in 0..40 {
-                    result.avatar.push(at(left + x * n / 40, top + y * n / 40))
-                }
-            }
-        }
         (left + n / 2, top + n)
     } else {
         match kind {
@@ -261,6 +266,30 @@ pub fn inspect_region(
         }
     }
     let wide = matches!(kind, 3 | 4) && rail > 90;
+    // Keep the navigation anchor stable. A compact rail may have just
+    // one lower avatar. On expanded rails never replace a known portrait
+    // with the organization logo while the account row is still loading.
+    let (quality, ax, ay, side) = if account.0 >= 42 {
+        account
+    } else if kind == 3 && wide && region.is_none() && top >= 46 {
+        (0, 0, 0, 0)
+    } else {
+        best
+    };
+    if avatar && quality >= 42 {
+        #[cfg(test)]
+        {
+            result.avatar_area = Some([ax, ay, side]);
+        }
+        result.avatar.reserve_exact(40 * 40);
+        for y in 0..40 {
+            for x in 0..40 {
+                result
+                    .avatar
+                    .push(at(ax + x * side / 40, ay + y * side / 40))
+            }
+        }
+    }
     // Compact DingTalk may hide its UIA nodes after a monitor change.
     // Preserve only the detected square in DIPs for the next clipped read.
     if kind == 3 && !wide && nav.message.is_none() && region.is_none() && best.0 >= 42 {
@@ -525,6 +554,50 @@ fn wecom_message_balloon_ignores_assistant_and_mail_without_uia() {
                 }
                 let n = read(&p);
                 assert_eq!((n.count, n.unknown), (Some(6), false));
+            }
+        }
+    }
+}
+
+#[test]
+fn ding_account_and_organization_are_separate_from_the_message_badge() {
+    for background in [0x282e39, 0xf0f2f6] {
+        let mut tile = vec![background; 168 * 168];
+        for y in 0..168 {
+            let row = &mut tile[y * 168..(y + 1) * 168];
+            row[140..].fill(0x858585);
+            if (50..82).contains(&y) {
+                for (x, pixel) in row.iter_mut().enumerate().take(38).skip(6) {
+                    *pixel = if (x + y) % 4 < 2 { 0x1262c0 } else { 0x85aadd };
+                }
+            }
+            if (113..127).contains(&y) {
+                row[18..32].fill(0x1686d4);
+                row[46..65].fill(0x1686d4);
+                row[112..126].fill(0xf03435);
+            }
+        }
+        for loaded in [false, true] {
+            if loaded {
+                for y in 8..32 {
+                    for x in 16..40 {
+                        tile[y * 168 + x] = if (x + y) % 9 < 5 { 0xff7700 } else { 0xbb6655 };
+                    }
+                }
+            }
+            for dpi in [96, 120, 144, 168, 192, 240] {
+                let width = 168 * dpi / 96;
+                let pixels: Vec<_> = (0..width * width)
+                    .map(|i| tile[i / width * 96 / dpi * 168 + (i % width) * 96 / dpi])
+                    .collect();
+                let obs = inspect(&pixels, width, width, dpi, 3);
+                assert_eq!(obs.count, Some(1));
+                assert_eq!(obs.avatar_area.is_some(), loaded, "dpi={dpi}");
+                if loaded {
+                    let [_, y, size] = obs.avatar_area.unwrap();
+                    assert!(y + size <= 48);
+                    assert!(matches!(obs.avatar[820], 0xff7700 | 0xbb6655));
+                }
             }
         }
     }

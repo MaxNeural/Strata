@@ -503,6 +503,7 @@ fn render_panels() {
             app.extra.preview = Some(dir.join(format!("{name}.png")));
             app.paint();
         };
+        app.cfg["theme"] = json!(2);
         shot(&mut app, "home");
         app.cfg["theme"] = json!(1);
         shot(&mut app, "home-light");
@@ -512,6 +513,9 @@ fn render_panels() {
         app.cfg["hotkey"] = json!(0x346u32);
         app.page = 2;
         shot(&mut app, "settings-light");
+        app.cfg["theme"] = json!(0);
+        shot(&mut app, "settings-system");
+        app.cfg["theme"] = json!(1);
         app.stage_preference(Action::Auto);
         shot(&mut app, "settings-pending");
         app.extra.pending_settings.clear();

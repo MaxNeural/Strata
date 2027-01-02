@@ -34,7 +34,10 @@ impl App {
         use Action::*;
         let key = match a {
             Theme(mode) => {
-                if self.cfg["theme"].as_u64().unwrap_or(2) % 3 == mode as u64 {
+                if mode > 2 {
+                    return true;
+                }
+                if theme::mode(&self.cfg["theme"]) == mode {
                     self.extra.pending_settings.remove("theme");
                 } else {
                     self.extra.pending_settings.insert("theme", json!(mode));
@@ -164,6 +167,29 @@ impl App {
 mod tests {
     use super::*;
     use crate::tests::test_app;
+    #[test]
+    fn theme_preview_survives_system_changes_and_cancel_uses_latest_system() {
+        unsafe {
+            let mut app = test_app();
+            app.extra.windows_theme = theme::Windows::Light;
+            app.page = 2;
+            assert!(!app.dark());
+            assert!(app.stage_preference(Action::Theme(0)));
+            assert!(app.extra.pending_settings.is_empty());
+            assert!(app.stage_preference(Action::Theme(1)));
+            app.extra.windows_theme = theme::Windows::Dark;
+            assert!(!app.dark() && app.cfg["theme"].is_null());
+            assert!(app.leave_preferences(Action::Back));
+            assert!(app.dark() && app.extra.pending_settings.is_empty());
+            app.cfg["theme"] = json!(1);
+            assert!(app.stage_preference(Action::Theme(0)));
+            assert!(app.dark());
+            assert!(app.stage_preference(Action::Theme(1)));
+            assert!(!app.dark() && app.extra.pending_settings.is_empty());
+            app.cleanup();
+            DestroyWindow(app.h);
+        }
+    }
     #[test]
     fn global_conflict_failed_startup_and_success_keep_account_preferences() {
         unsafe {

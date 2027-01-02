@@ -1,7 +1,10 @@
 //! Draw native DirectWrite layouts onto the window's double-buffered GDI DC.
 //! A single-threaded factory and its objects never leave their UI thread.
 use super::{HDC, RECT};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -86,10 +89,42 @@ impl Drop for Layer {
         }
     }
 }
+// Small, reusable premultiplied labels for the sidebar. Bound both the
+// number of native handles and the rounded DIB allocation. A different
+// width, DPI, tint or font must never borrow a previously clipped glyph.
+const LABEL_BUDGET: usize = 1024 * 1024;
+const LABEL_LIMIT: usize = 24;
+struct Label {
+    key: (i32, i32, Style, u32),
+    text: String,
+    layer: Layer,
+}
+impl Layer {
+    fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+    unsafe fn blend(&self, dc: HDC, r: RECT) -> Result<()> {
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let blend = gdi::BLENDFUNCTION {
+            BlendOp: gdi::AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: gdi::AC_SRC_ALPHA as u8,
+        };
+        if gdi::AlphaBlend(
+            dc, r.left, r.top, width, height, self.dc, 0, 0, width, height, blend,
+        ) == 0
+        {
+            return Err(windows::core::Error::from_win32());
+        }
+        Ok(())
+    }
+}
 struct Renderer {
     brush: ID2D1SolidColorBrush,
     target: ID2D1DCRenderTarget,
     layer: Layer,
+    labels: VecDeque<Label>,
     formats: HashMap<Style, IDWriteTextFormat>,
     write: IDWriteFactory,
 }
@@ -120,6 +155,7 @@ impl Renderer {
             target,
             brush,
             layer: Layer::new(384, 48)?,
+            labels: VecDeque::new(),
             formats: HashMap::new(),
         })
     }
@@ -161,18 +197,51 @@ impl Renderer {
         Ok(format)
     }
     unsafe fn label(&mut self, dc: HDC, r: RECT, text: &str, style: Style, rgb: u32) -> Result<()> {
-        let format = self.text_format(style)?;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
-        if width > self.layer.width || height > self.layer.height {
+        let key = (width, height, style, rgb);
+        if let Some(pos) = self
+            .labels
+            .iter()
+            .position(|v| v.key == key && v.text == text)
+        {
+            let item = self.labels.remove(pos).unwrap();
+            item.layer.blend(dc, r)?;
+            self.labels.push_back(item);
+            return Ok(());
+        }
+        let format = self.text_format(style)?;
+        let mut label = None;
+        if width <= 384 && height <= 64 && text.len() <= 96 {
+            let bytes =
+                (width as usize).next_multiple_of(64) * (height as usize).next_multiple_of(32) * 4;
+            let mut used = self.labels.iter().map(|v| v.layer.bytes()).sum::<usize>();
+            while self.labels.len() >= LABEL_LIMIT || used + bytes > LABEL_BUDGET {
+                let Some(old) = self.labels.pop_front() else {
+                    break;
+                };
+                used -= old.layer.bytes();
+                if old.layer.bytes() == bytes
+                    && old.layer.width >= width
+                    && old.layer.height >= height
+                {
+                    label = Some(old.layer);
+                }
+            }
+            if label.is_none() {
+                label = Layer::new(width, height).ok();
+            }
+        }
+        if label.is_none() && (width > self.layer.width || height > self.layer.height) {
             self.layer = Layer::new(width.max(self.layer.width), height.max(self.layer.height))?;
         }
+        let surface = label.as_ref().unwrap_or(&self.layer);
         let rect = Bounds {
             left: 0,
             top: 0,
             right: width,
             bottom: height,
         };
-        self.target.BindDC(DeviceContext(self.layer.dc), &rect)?;
+        self.target.BindDC(DeviceContext(surface.dc), &rect)?;
         let utf16 = text.encode_utf16().collect::<Vec<_>>();
         let channel = |shift: u32| ((rgb >> shift) & 255) as f32 / 255.;
         self.brush.SetColor(&D2D1_COLOR_F {
@@ -198,33 +267,24 @@ impl Renderer {
             DWRITE_MEASURING_MODE_NATURAL,
         );
         self.target.EndDraw(None, None)?;
-        let blend = gdi::BLENDFUNCTION {
-            BlendOp: gdi::AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: gdi::AC_SRC_ALPHA as u8,
-        };
-        if gdi::AlphaBlend(
-            dc,
-            r.left,
-            r.top,
-            width,
-            height,
-            self.layer.dc,
-            0,
-            0,
-            width,
-            height,
-            blend,
-        ) == 0
-        {
-            return Err(windows::core::Error::from_win32());
+        surface.blend(dc, r)?;
+        if let Some(layer) = label {
+            self.labels.push_back(Label {
+                key,
+                text: text.into(),
+                layer,
+            });
         }
         Ok(())
     }
 }
 
 impl TextCache {
+    pub fn release(&self) {
+        if let Ok(mut r) = self.0.try_borrow_mut() {
+            *r = None;
+        }
+    }
     pub unsafe fn draw(&self, dc: HDC, rect: RECT, text: &str, style: Style, rgb: u32) -> bool {
         if !(1..=8192).contains(&(rect.right - rect.left))
             || !(1..=1024).contains(&(rect.bottom - rect.top))
@@ -246,6 +306,56 @@ impl TextCache {
             return false;
         }
         true
+    }
+}
+
+#[test]
+fn repeated_labels_match_cold_pixels_and_release_native_objects() {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let cache = TextCache::default();
+        let a = Layer::new(360, 64).unwrap();
+        let b = Layer::new(360, 64).unwrap();
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 52,
+        };
+        let style = Style {
+            dpi: 192,
+            size: 14,
+            bold: true,
+            center: false,
+        };
+        let draw = |layer: &Layer, area: RECT, text: &str, rgb: u32| {
+            PatBlt(layer.dc, 0, 0, 360, 64, WHITENESS);
+            assert!(cache.draw(layer.dc, area, text, style, rgb));
+            GdiFlush();
+        };
+        draw(&a, rect, "微信 1", 0x00756c);
+        draw(&b, rect, "微信 1", 0x00756c);
+        assert_eq!(cache.0.borrow().as_ref().unwrap().labels.len(), 1);
+        for y in (0..52).step_by(2) {
+            for x in (0..300).step_by(3) {
+                assert_eq!(GetPixel(a.dc, x, y), GetPixel(b.dc, x, y));
+            }
+        }
+        draw(&b, rect, "微信 1", 0x76dfcf);
+        rect.right -= 1;
+        draw(&b, rect, "微信 1", 0x76dfcf);
+        assert_eq!(cache.0.borrow().as_ref().unwrap().labels.len(), 3);
+        for i in 0..48 {
+            draw(&b, rect, &format!("账号 {i}"), 0x00756c);
+        }
+        {
+            let r = cache.0.borrow();
+            let labels = &r.as_ref().unwrap().labels;
+            assert!(labels.len() <= LABEL_LIMIT);
+            assert!(labels.iter().map(|v| v.layer.bytes()).sum::<usize>() <= LABEL_BUDGET);
+        }
+        cache.release();
+        assert!(cache.0.borrow().is_none());
     }
 }
 

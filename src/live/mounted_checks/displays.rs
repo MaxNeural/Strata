@@ -251,8 +251,10 @@ unsafe fn visit(
         GetDpiForWindow(item.frame),GetDpiForWindow(client));
     // A resize can conceal stale pixels left by the display transition.
     let mut rail = true;
+    let mut edges_ok = true;
     if live {
         (app, rail) = verify_rail(app, index, "move");
+        edges_ok &= edges::check(&app, index, "move");
     }
     let mut base: RECT = zeroed();
     GetWindowRect(h, &mut base);
@@ -275,6 +277,7 @@ unsafe fn visit(
         },
     );
     let mut sizes = Vec::with_capacity(10);
+    let mut with_paint = Vec::with_capacity(10);
     app = desktop::during(app, || {
         SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
         for p in 1..=10 {
@@ -297,14 +300,24 @@ unsafe fn visit(
                 DispatchMessageW(&msg);
             }
             sizes.push(t.elapsed().as_micros());
+            // Include the host's deferred paint in a second budget so
+            // shifting work out of WM_SIZE cannot hide rendering cost.
+            if PeekMessageW(&mut msg, h, WM_PAINT, WM_PAINT, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+            with_paint.push(t.elapsed().as_micros());
             std::thread::sleep(Duration::from_millis(16));
         }
         SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
     });
     app = pump(app, 400, false);
     timing("resize", &mut sizes);
+    timing("resize_and_paint", &mut with_paint);
     let aligned = s.fit(&app, index);
     let chrome = aligned && caption_grid(&app, false);
+    if live {
+        edges_ok &= edges::check(&app, index, "resize");
+    }
     let actual = rect_of(h);
     let resized = actual != [base.left, base.top, base.right, base.bottom]
         && actual[2] - actual[0] == goal_w
@@ -312,6 +325,9 @@ unsafe fn visit(
     ShowWindow(h, SW_MAXIMIZE);
     app = pump(app, 425, false);
     let maximized = IsZoomed(h) != 0 && s.fit(&app, index);
+    if live {
+        edges_ok &= edges::check(&app, index, "maximize");
+    }
     let max_rect = rect_of(h);
     ShowWindow(h, SW_RESTORE);
     app = pump(app, 425, false);
@@ -320,17 +336,26 @@ unsafe fn visit(
         let after_restore;
         (app, after_restore) = verify_rail(app, index, "restore");
         rail &= after_restore;
+        edges_ok &= edges::check(&app, index, "restore");
     }
     let same = app.items.get(index).is_some_and(|v| v.c.h == client);
-    let ok =
-        applied && same && aligned && chrome && moved && resized && maximized && restored && rail;
+    let ok = applied
+        && same
+        && aligned
+        && chrome
+        && moved
+        && resized
+        && maximized
+        && restored
+        && rail
+        && edges_ok;
     println!("account={}#{seq} dpi={} move_fit={moved} resized={resized} resize_fit={aligned} header={chrome} zoom={max_rect:?} max_fit={maximized} restored={restored} rail_checked={live} ok={ok}",APPS[kind].0,s.dpi);
     (app, ok)
 }
 
 unsafe fn exercise(mut app: Box<App>, displays: &[Screen], live: bool) -> (Box<App>, bool) {
-    let Some(primary) = displays.last().filter(|m| m.primary && displays.len() >= 2) else {
-        println!("cross-screen check needs an extended desktop");
+    let Some(primary) = displays.last().filter(|m| m.primary) else {
+        println!("primary screen not found");
         return (app, false);
     };
     let clients: Vec<_> = app.items.iter().map(|v| v.c.h).collect();
@@ -346,6 +371,19 @@ unsafe fn exercise(mut app: Box<App>, displays: &[Screen], live: bool) -> (Box<A
         primary.dpi,
     );
     for (i, child) in clients.iter().enumerate() {
+        // Cover the ambiguous drop where the wider window still occupies
+        // more pixels on the original display than the portrait monitor.
+        let home = if !live && i == 0 {
+            placement::Bounds {
+                x: primary.work.left,
+                y: primary.work.top,
+                width: primary.work.right - primary.work.left,
+                height: primary.work.bottom - primary.work.top,
+                max: false,
+            }
+        } else {
+            home
+        };
         if app.items.get(i).is_none_or(|v| v.c.h != *child) {
             return (app, false);
         }
@@ -379,6 +417,54 @@ unsafe fn exercise(mut app: Box<App>, displays: &[Screen], live: bool) -> (Box<A
                 ok &= pass;
             }
         }
+        if live
+            && app
+                .items
+                .get(i)
+                .is_some_and(|v| v.c.valid() && v.c.h == *child)
+        {
+            // The harness has its own settings file. Keep the system and
+            // all third-party preferences untouched while testing both tints.
+            let mut passed = true;
+            for theme in [2, 0] {
+                app.cfg["theme"] = json!(theme);
+                app.action(Action::Collapse);
+                app = pump(app, 520, false);
+                let compact = theme == 2;
+                let pass = app.extra.slide.is_none()
+                    && app.side() == sidebar::endpoint(compact)
+                    && exact(&app, i)
+                    && edges::check(
+                        &app,
+                        i,
+                        if compact {
+                            "compact_dark"
+                        } else {
+                            "expanded_system"
+                        },
+                    );
+                println!(
+                    "slot={} compact={compact} theme={theme} aligned={pass}",
+                    i + 1
+                );
+                passed &= pass;
+            }
+            app.action(Action::Min);
+            app = pump(app, 360, false);
+            let mini = IsIconic(app.h) != 0;
+            ShowWindow(app.h, SW_RESTORE);
+            app = pump(app, 550, false);
+            let restored = IsIconic(app.h) == 0
+                && primary.fit(&app, i)
+                && edges::check(&app, i, "unminimized");
+            let rail;
+            (app, rail) = verify_rail(app, i, "unminimized");
+            println!(
+                "slot={} minimize={mini} unminimized={restored} rail={rail}",
+                i + 1
+            );
+            ok &= passed && mini && restored && rail;
+        }
     }
     ok &=
         app.items.len() == clients.len() && app.items.iter().zip(clients).all(|(v, h)| v.c.h == h);
@@ -392,6 +478,10 @@ fn switch_screens() {
         init();
         let _com = notify::Apartment::enter();
         let displays = screens();
+        assert!(
+            displays.len() >= 2,
+            "cross-screen check requires two displays"
+        );
         let (app, _children) = install();
         let (app, ok) = exercise(app, &displays, false);
         finish(app);
@@ -405,10 +495,14 @@ unsafe fn actual(idle: bool) {
     let displays = screens();
     let before = standalone_clients();
     if !idle {
-        assert!(
-            displays.len() >= 2,
-            "cross-screen check requires two displays"
-        );
+        if displays.len() == 1 && std::env::var("STRATA_ALLOW_PRIMARY_ONLY").as_deref() == Ok("1") {
+            println!("primary_only=true cross_screen=unverified");
+        } else {
+            assert!(
+                displays.len() >= 2,
+                "cross-screen check requires two displays"
+            );
+        }
         if let Ok(expected) = std::env::var("STRATA_EXPECT_WEIXIN") {
             assert_eq!(
                 before.iter().filter(|(c, _)| c.kind == 0).count(),

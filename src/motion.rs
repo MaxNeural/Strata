@@ -97,6 +97,7 @@ pub struct Motion {
     pub fixture_dpi: Option<i32>,
     pub active: bool,
     pub changed: bool,
+    pub drop_point: Option<POINT>,
     pending: Option<Instant>,
     previous: Option<(RECT, i32)>,
 }
@@ -190,6 +191,7 @@ impl Motion {
     }
     pub fn begin(&mut self) {
         self.active = true;
+        self.drop_point = None;
         self.previous = None;
         self.changed = false;
         self.pending = None;

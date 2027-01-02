@@ -54,8 +54,11 @@ impl Surface {
             hinst,
             null(),
         );
+        // Keep opaque sheet pixels on their own composition surface. When
+        // switching to a smaller page, Qt/Chromium may not repaint under
+        // the translucent shade, leaving the previous page in the client.
         self.sheet = CreateWindowExW(
-            WS_EX_NOACTIVATE,
+            WS_EX_NOACTIVATE | WS_EX_LAYERED,
             cls.as_ptr(),
             null(),
             shared,
@@ -71,6 +74,7 @@ impl Surface {
         if self.shade.is_null()
             || self.sheet.is_null()
             || SetLayeredWindowAttributes(self.shade, 0, 125, LWA_ALPHA) == 0
+            || SetLayeredWindowAttributes(self.sheet, 0, 255, LWA_ALPHA) == 0
         {
             self.remove();
             return false;
@@ -111,6 +115,25 @@ impl Surface {
     }
 }
 impl App {
+    pub(super) unsafe fn panel_contains(&self, pt: POINT) -> bool {
+        let (x, y, w, h) = self.panel_box();
+        let d = self.dpi();
+        (x * d / 96..(x + w) * d / 96).contains(&pt.x)
+            && (y * d / 96..(y + h) * d / 96).contains(&pt.y)
+    }
+    pub(super) fn panel_pointer(&mut self, msg: u32, hit: Option<Action>) -> bool {
+        // Releasing over another control (or a refreshed candidate with
+        // the same row index) must never commit an unintended operation.
+        match msg {
+            WM_LBUTTONDOWN => self.extra.panel_press = hit,
+            WM_LBUTTONUP => return self.extra.panel_press.take() == hit && hit.is_some(),
+            _ => {}
+        }
+        true
+    }
+    pub(super) unsafe fn add_slots(&self) -> usize {
+        ((self.size().1 - 16 - 472) / 60).clamp(1, 3) as usize
+    }
     pub unsafe fn panel_box(&self) -> (i32, i32, i32, i32) {
         let (width, height) = self.size();
         let (ww, hh) = match self.page {
@@ -120,7 +143,10 @@ impl App {
                     * ((self.items.len() + self.list.len()).clamp(1, self.manage_slots()) as i32),
             ),
             2 => (440, self.preferences_height().min((height - 18).max(220))),
-            3 => (432, 642.min(height - 16)),
+            3 => (
+                432,
+                (472 + 60 * self.list.len().clamp(1, self.add_slots()) as i32).min(height - 16),
+            ),
             4 => (188, 222),
             _ => (400, 460),
         };
@@ -178,7 +204,15 @@ impl App {
         if !rg.is_null() && SetWindowRgn(window.sheet, rg, 0) == 0 {
             DeleteObject(rg);
         }
-        SetWindowPos(window.sheet, HWND_TOP, scale(x), scale(y), w, h, flags);
+        SetWindowPos(
+            window.sheet,
+            HWND_TOP,
+            scale(x),
+            scale(y),
+            w,
+            h,
+            flags | SWP_NOCOPYBITS,
+        );
         if !self.extra.edit.is_null() {
             SetWindowPos(
                 self.extra.edit,
@@ -212,6 +246,125 @@ impl App {
                 SRCCOPY,
             );
             ReleaseDC(window.sheet, dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::test_app;
+
+    #[test]
+    fn switching_to_a_smaller_panel_keeps_the_sheet_separate_from_the_client() {
+        unsafe {
+            let mut app = test_app();
+            assert!(app.extra.surface.create(app.h));
+            let sheet = app.extra.surface.sheet;
+            let mut first_height = 0;
+            for page in [2, 1, 3, 2] {
+                app.page = page;
+                app.position_surface();
+                let mut alpha = 0;
+                let mut flags = 0;
+                assert_ne!(
+                    GetLayeredWindowAttributes(sheet, null_mut(), &mut alpha, &mut flags),
+                    0
+                );
+                assert_eq!((alpha, flags & LWA_ALPHA), (255, LWA_ALPHA));
+                let mut rect = zeroed();
+                assert_ne!(GetClientRect(sheet, &mut rect), 0);
+                let (_, y, _, h) = app.panel_box();
+                let d = app.dpi();
+                assert_eq!(rect.bottom, (y + h) * d / 96 - y * d / 96);
+                if first_height == 0 {
+                    first_height = rect.bottom;
+                }
+                if page == 1 {
+                    assert!(rect.bottom < first_height);
+                }
+            }
+            app.extra.surface.remove();
+            app.cleanup();
+            DestroyWindow(app.h);
+        }
+    }
+
+    #[test]
+    fn release_after_list_replacement_or_drag_does_not_choose_another_target() {
+        unsafe {
+            let mut app = test_app();
+            app.page = 3;
+            let attach = Some(Action::Attach(0));
+            assert!(app.panel_pointer(WM_LBUTTONDOWN, attach));
+            app.replace_list(Vec::new());
+            assert!(!app.panel_pointer(WM_LBUTTONUP, attach));
+            assert!(app.panel_pointer(WM_LBUTTONDOWN, attach));
+            assert!(!app.panel_pointer(WM_LBUTTONUP, Some(Action::Dismiss)));
+            assert!(app.panel_pointer(WM_LBUTTONDOWN, attach));
+            assert!(!app.panel_pointer(WM_LBUTTONUP, None));
+            assert!(!app.panel_pointer(WM_LBUTTONUP, attach));
+            assert!(app.panel_pointer(WM_LBUTTONDOWN, attach));
+            assert!(app.panel_pointer(WM_LBUTTONUP, attach));
+            app.cleanup();
+            DestroyWindow(app.h);
+        }
+    }
+
+    #[test]
+    fn add_panel_preserves_footer_and_disables_duplicate_launch_until_retry() {
+        unsafe {
+            let mut app = test_app();
+            app.page = 3;
+            for (width, height) in [(880, 640), (1080, 1872), (1280, 720), (2320, 1540)] {
+                SetWindowPos(
+                    app.h,
+                    null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                for count in [0, 1, 2, 4] {
+                    app.list = (0..count)
+                        .map(|i| Candidate {
+                            h: null_mut(),
+                            pid: 800 + i,
+                            start: 0,
+                            kind: 0,
+                            name: String::new(),
+                            exe: String::new(),
+                        })
+                        .collect();
+                    app.extra.wait = Some((3, std::time::Instant::now()));
+                    app.paint();
+                    let (x, y, w, h) = app.panel_box();
+                    let d = app.dpi();
+                    let px = |v| v * d / 96;
+                    assert!(x >= 0 && y >= 0 && px(x + w) <= width && px(y + h) <= height);
+                    assert!(!app.panel_contains(POINT { x: 0, y: 0 }));
+                    assert!(app.panel_contains(POINT {
+                        x: px(x + 1),
+                        y: px(y + 2)
+                    }));
+                    assert!(!app.hits.iter().any(|(_, a)| *a == Action::Platform(3)));
+                    assert!(app.hits.iter().any(|(_, a)| *a == Action::CancelLaunch));
+                    for (rect, a) in &app.hits {
+                        if matches!(a, Action::Attach(_) | Action::Locate(_)) {
+                            assert!(rect.bottom <= px(y + h - 84));
+                        }
+                    }
+                }
+            }
+            app.extra.wait = Some((
+                3,
+                std::time::Instant::now() - std::time::Duration::from_secs(9),
+            ));
+            app.paint();
+            assert!(app.hits.iter().any(|(_, a)| *a == Action::Platform(3)));
+            app.cleanup();
+            DestroyWindow(app.h);
         }
     }
 }
