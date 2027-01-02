@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 pub fn red(p: u32) -> bool {
     let (r, g, b) = (
         ((p >> 16) & 255) as i32,
@@ -74,12 +75,50 @@ pub fn detail(p: &[u32], w: usize, h: usize, dpi: usize) -> Option<(u32, bool)> 
     }
     Some(result)
 }
+// DingTalk's compact Messages row can be lower than the default search
+// band. Cache its anchor as DIPs, not pixels. System-aware clients can
+// retain their original DPI even when the host monitor changes.
+#[derive(Default)]
+struct DingRail {
+    layout: (usize, i32, u32, i32),
+    anchor: Option<[i32; 4]>,
+    next_probe: Option<Instant>,
+    needs_probe: bool,
+}
+impl DingRail {
+    fn locate(&mut self, layout: (usize, i32, u32, i32), avatar: bool, now: Instant) -> bool {
+        if layout != self.layout {
+            self.layout = layout;
+            self.anchor = None;
+            self.needs_probe = true;
+        }
+        if avatar || (self.needs_probe && self.next_probe.is_none_or(|t| now >= t)) {
+            // Limit optional header searches even during continuous resizing.
+            self.next_probe = Some(now + Duration::from_millis(450));
+            self.needs_probe = false;
+            return true;
+        }
+        false
+    }
+
+    fn finish(&mut self, located: bool, obs: Option<&vision::Observation>) {
+        if let Some(read) = obs.filter(|o| o.count.is_some()) {
+            if located {
+                self.anchor = read.ding_anchor;
+            }
+        } else {
+            self.needs_probe = true;
+        }
+    }
+}
+
 // Scope the bitmap and the last successful recognition to one account's
-// worker. Cache only a short-lived fingerprint and count, never an avatar.
+// worker. No avatar pixels are retained in the sampler.
 #[derive(Default)]
 pub(crate) struct Sampler {
     tile: capture::Tile,
     previous: Option<(u64, std::time::Instant, u32, bool)>,
+    ding: DingRail,
 }
 
 impl Sampler {
@@ -96,6 +135,29 @@ impl Sampler {
             return None;
         }
         let dpi = GetDpiForWindow(h).clamp(96, 480) as i32;
+        let ding = enabled && kind == 3 && nav.message.is_none();
+        let locate = if ding {
+            let mut rect = zeroed();
+            GetClientRect(h, &mut rect);
+            let host_dpi = GetDpiForWindow(GetAncestor(h, GA_ROOT));
+            self.ding.locate(
+                (h as usize, dpi, host_dpi, rect.right),
+                avatar,
+                Instant::now(),
+            )
+        } else {
+            false
+        };
+        let include_header = avatar || locate;
+        let anchor = if ding && !avatar {
+            if locate {
+                None
+            } else {
+                self.ding.anchor.or(region)
+            }
+        } else {
+            region
+        };
         let width = if !enabled {
             86
         } else if kind == 0 {
@@ -119,10 +181,10 @@ impl Sampler {
             nav.message.map_or(limit, |r| r[3].clamp(116, 216))
         };
         let scale = |n: i32| (n * dpi + 48) / 96;
-        let cut = if avatar {
+        let cut = if include_header {
             0
         } else {
-            region.map_or(52, |a| a[3].clamp(40, 96))
+            anchor.map_or(52, |a| a[3].clamp(40, 96))
         };
         let bounds = [0, scale(cut), scale(width), scale(height - cut)];
         let previous = &mut self.previous;
@@ -130,12 +192,12 @@ impl Sampler {
             .tile
             .inspect(h, bounds, bounds[1], scale(116), |raw, w, lines| {
                 use std::hash::{DefaultHasher, Hash, Hasher};
-                let stamp = if enabled && !avatar {
+                let stamp = if enabled && !include_header {
                     let mut hasher = DefaultHasher::new();
                     (
                         h as usize,
                         kind,
-                        region,
+                        anchor,
                         nav.message,
                         nav.other,
                         dpi,
@@ -150,7 +212,7 @@ impl Sampler {
                             return vision::Observation {
                                 count: Some(n),
                                 unknown: dot,
-                                avatar: Vec::new(),
+                                ..Default::default()
                             };
                         }
                     }
@@ -158,8 +220,19 @@ impl Sampler {
                 } else {
                     None
                 };
-                let mut obs =
-                    vision::inspect_region(raw, w, lines, dpi as _, kind, region, avatar, nav);
+                let mut obs = vision::inspect_region(
+                    raw,
+                    w,
+                    lines,
+                    dpi as _,
+                    kind,
+                    anchor,
+                    include_header,
+                    nav,
+                );
+                if !avatar {
+                    obs.avatar = Vec::new();
+                }
                 if !enabled {
                     obs.count = None;
                     obs.unknown = false;
@@ -169,6 +242,9 @@ impl Sampler {
                     .map(|(key, n)| (key, std::time::Instant::now(), n, obs.unknown));
                 obs
             });
+        if ding {
+            self.ding.finish(locate, result.as_ref());
+        }
         if result.is_none() {
             self.previous = None;
         }
@@ -212,6 +288,53 @@ pub unsafe fn row_number(h: HWND, rect: [i32; 4]) -> bool {
         |p, w, hgt| matches!(detail(p, w, hgt, dpi as _), Some((1..=100, false))),
     )
 }
+#[test]
+fn ding_reuses_compact_anchor_and_limits_recalibration() {
+    let mut cache = DingRail::default();
+    let t = Instant::now();
+    let primary = (1, 192, 192, 1728);
+    let secondary = (1, 192, 96, 1728);
+    let mut pixels = vec![0x222222; 168 * 168];
+    for y in 0..168 {
+        pixels[y * 168 + 70..(y + 1) * 168].fill(0xcccccc);
+        if (40..80).contains(&y) {
+            for x in 14..54 {
+                pixels[y * 168 + x] = if (x + y) % 4 < 2 { 0x70aaef } else { 0xfac564 };
+            }
+        }
+        if (110..124).contains(&y) {
+            pixels[y * 168 + 26..y * 168 + 43].fill(0xaaaaaa);
+        }
+    }
+    let inspect = |p: &[u32], anchor, avatar| {
+        vision::inspect_region(p, 168, 168, 96, 3, anchor, avatar, Default::default())
+    };
+    assert!(cache.locate(primary, true, t));
+    let first = inspect(&pixels, None, true);
+    assert_eq!(first.count, Some(0));
+    cache.finish(true, Some(&first));
+    assert!(cache.anchor.is_some());
+    assert!(!cache.locate(primary, false, t + Duration::from_millis(100)));
+    pixels[..80 * 168].fill(0x222222);
+    for y in 107..120 {
+        pixels[y * 168 + 43..y * 168 + 56].fill(0xff3030);
+    }
+    assert_eq!(inspect(&pixels, None, false).count, None);
+    let clipped = inspect(&pixels, cache.anchor, false);
+    assert_eq!(clipped.count, Some(1));
+    assert!(clipped.avatar.is_empty());
+    cache.finish(false, Some(&clipped));
+    assert!(!cache.locate(secondary, false, t + Duration::from_millis(200)));
+    assert!(cache.anchor.is_none());
+    assert!(cache.locate(secondary, false, t + Duration::from_millis(500)));
+    cache.finish(true, None);
+    assert!(!cache.locate(secondary, false, t + Duration::from_millis(600)));
+    assert!(cache.locate(secondary, false, t + Duration::from_millis(1000)));
+    cache.finish(true, Some(&first));
+    assert!(!cache.locate((1, 192, 96, 1560), false, t + Duration::from_millis(1100)));
+    assert!(cache.anchor.is_none());
+}
+
 #[test]
 fn samples() {
     let mut p = vec![0x333333; 400];

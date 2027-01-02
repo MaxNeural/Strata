@@ -21,6 +21,9 @@ pub struct Watch {
     profile: Option<ResultFor<Option<access::PublicProfile>>>,
     worker: Option<Worker>,
     pending: bool,
+    sample_dpi: u32,
+    discard_frame: bool,
+    confirm_zero: bool,
     growth: budget::Growth,
     pub paused: bool,
     unchanged_since: Option<Instant>,
@@ -91,12 +94,35 @@ impl Watch {
         self.stale = None;
         self.first_blank = None;
         self.zero_since = None;
+        self.confirm_zero = false;
         self.tray_job = None;
         self.last_good = None;
         self.image_enabled = false;
         self.nav_job = None;
         self.urgent = true;
         self.last_image = None;
+        self.nav = Default::default();
+        self.last_nav = None;
+    }
+    fn client_scale(&mut self, dpi: u32) {
+        if dpi == 0 || self.sample_dpi == dpi {
+            return;
+        }
+        if std::mem::replace(&mut self.sample_dpi, dpi) == 0 {
+            return;
+        }
+        // A parked HWND can move to a different monitor independently of
+        // the host. Keep its last avatar and unread count while it redraws.
+        // Drain the existing mailbox instead of spawning a second worker.
+        self.discard_frame = self.pending;
+        self.confirm_zero = true;
+        self.zero_since = None;
+        self.last_image = None;
+        self.rail_due = true;
+        self.refresh_avatar();
+        // The profile rectangle is already in DIPs. The Messages button
+        // may, however, change rows when a client switches its rail mode.
+        self.nav_job = None;
         self.nav = Default::default();
         self.last_nav = None;
     }
@@ -108,6 +134,11 @@ impl Watch {
         self.last_good.is_some_and(|t| t.elapsed().as_secs() < 3)
             && self.first_blank.is_none()
             && self.stale.is_none()
+    }
+    pub(crate) fn always_blank(&self) -> bool {
+        !self.paused
+            && self.last_good.is_none()
+            && self.first_blank.is_some_and(|t| t.elapsed().as_secs() >= 3)
     }
     fn clear_notices(&mut self) {
         self.burst_until = None;
@@ -182,8 +213,10 @@ impl Watch {
     }
     fn observe(&mut self, unread: &mut u32, count: Option<u32>, dot: bool) -> bool {
         let now = Instant::now();
-        if self.last_good.is_none() && matches!(count, None | Some(0)) {
-            let first = self.stale.is_none();
+        if (self.last_good.is_none() && matches!(count, None | Some(0)))
+            || (self.confirm_zero && count == Some(0))
+        {
+            let first = self.last_good.is_none() && self.stale.is_none();
             if first {
                 self.stale = Some((*unread, self.unknown));
                 self.rail_due = true;
@@ -203,6 +236,7 @@ impl Watch {
         }
         self.zero_since = None;
         if let Some(n) = count {
+            self.confirm_zero = false;
             self.first_blank = None;
             self.last_good = Some(Instant::now());
             let stale = self.stale.take().is_some();
@@ -408,7 +442,7 @@ impl Watch {
         match self.worker.as_ref()?.replies.try_recv() {
             Ok(obs) => {
                 self.pending = false;
-                Some(obs)
+                (!std::mem::take(&mut self.discard_frame)).then_some(obs)
             }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
@@ -420,6 +454,7 @@ impl Watch {
     fn stop_worker(&mut self) {
         self.worker = None;
         self.pending = false;
+        self.discard_frame = false;
     }
     pub fn refresh_avatar(&mut self) {
         self.last_avatar = None;
@@ -962,6 +997,7 @@ impl App {
             let v = &mut self.items[i];
             let parked = v.parked();
             let watch = &mut v.watch;
+            watch.client_scale(GetDpiForWindow(v.c.h));
             badge_changed |= watch.expire_notice(now, parked, v.unread != 0);
             if let Some(Some(n)) = receive(&mut watch.nav_job, serial) {
                 watch.nav = n
@@ -974,8 +1010,12 @@ impl App {
                 watch.last_nav = Some(Instant::now());
                 watch.nav_job = background(main, serial, move || access::navigation(h as _, id));
             }
-            if let Some(obs) = watch.receive_image() {
+            let had_job = watch.pending;
+            let received = watch.receive_image();
+            if had_job && !watch.pending {
                 active_images = active_images.saturating_sub(1);
+            }
+            if let Some(obs) = received {
                 if enabled && watch.image_enabled {
                     #[cfg(test)]
                     watch.samples.push((obs.count, obs.unknown));
@@ -1131,6 +1171,48 @@ impl App {
             }
         }
     }
+}
+
+#[test]
+fn moving_a_client_discards_its_old_pixels_not_its_unread_state() {
+    let mut watch = Watch::default();
+    let mut unread = 0;
+    watch.client_scale(192);
+    assert!(watch.observe(&mut unread, Some(6), false));
+    watch.nav.message = Some([0, 54, 146, 86]);
+    watch.last_nav = Some(Instant::now());
+    watch.last_avatar = Some(Instant::now());
+    watch.last_image = Some(Instant::now());
+    let (jobs, _rx) = mpsc::sync_channel(1);
+    let (tx, replies) = mpsc::sync_channel(1);
+    watch.worker = Some(Worker { jobs, replies });
+    watch.pending = true;
+    tx.send(vision::Observation {
+        count: Some(0),
+        avatar: vec![0x777777; 1600],
+        ..Default::default()
+    })
+    .unwrap();
+    watch.client_scale(192);
+    assert!(!watch.discard_frame && watch.last_avatar.is_some());
+    watch.client_scale(96);
+    assert!(watch.receive_image().is_none());
+    assert!(watch.worker.is_some() && !watch.pending && !watch.discard_frame);
+    assert!(watch.nav.message.is_none() && watch.last_nav.is_none());
+    assert!(watch.urgent && watch.rail_due && watch.last_avatar.is_none());
+    assert!(!watch.observe(&mut unread, Some(0), false));
+    assert!(watch.reliable() && watch.stale.is_none() && unread == 6);
+    watch.zero_since = Some(Instant::now() - Duration::from_millis(200));
+    assert!(!watch.observe(&mut unread, None, false));
+    assert!(!watch.observe(&mut unread, Some(0), false));
+    assert_eq!(unread, 6);
+    watch.zero_since = Some(Instant::now() - Duration::from_millis(200));
+    assert!(watch.observe(&mut unread, Some(0), false));
+    assert_eq!(unread, 0);
+    watch.client_scale(192);
+    assert!(watch.observe(&mut unread, Some(3), false));
+    assert_eq!(unread, 3);
+    assert!(!watch.confirm_zero);
 }
 
 #[test]

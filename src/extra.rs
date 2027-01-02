@@ -50,6 +50,7 @@ pub struct Extra {
     pub wake_tried: bool,
     pub ding_background: bool,
     pub wake_request: Option<std::sync::Arc<()>>,
+    pub wx_recovery: Option<std::sync::Arc<()>>,
     pub edit: HWND,
     pub note: Value,
     pub updates: releases::State,
@@ -395,6 +396,9 @@ impl App {
                 self.hide_tip()
             }
             Platform(k) => self.launch(k),
+            WakeWeixin if self.page == 3 && self.extra.wait.is_none() => {
+                self.request_weixin_recovery();
+            }
             Min => {
                 if let Some(v) = self.items.get_mut(self.selected) {
                     v.remember_focus();

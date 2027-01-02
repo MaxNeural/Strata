@@ -4,6 +4,7 @@ pub struct Observation {
     pub count: Option<u32>,
     pub unknown: bool,
     pub avatar: Vec<u32>,
+    pub(crate) ding_anchor: Option<[i32; 4]>,
 }
 fn delta(a: u32, b: u32) -> i32 {
     [0, 8, 16]
@@ -11,6 +12,30 @@ fn delta(a: u32, b: u32) -> i32 {
         .map(|&i| (((a >> i) & 255u32) as i32 - ((b >> i) & 255u32) as i32).abs())
         .max()
         .unwrap()
+}
+// The HWND can report the new DPI while WeChat's backing surface still
+// contains the previous frame. Its rail is about 60 DIPs wide. On a move
+// from 200% to 100% the enlarged avatar extends across the badge band,
+// and in the reverse direction the divider cuts through the button.
+// Check only pixels already in the tile. A low-contrast theme without a
+// distinct divider is valid unless we find evidence of a size mismatch.
+fn mismatched_wechat_rail(p: &[u32], w: usize) -> bool {
+    let at = |x: usize, y: usize| p[y * w + x];
+    let rows = (82..114).step_by(2);
+    let divider = |x| {
+        rows.clone()
+            .filter(|&y| delta(at(x - 1, y), at(x, y)) > 10)
+            .count()
+            >= 13
+    };
+    if (53..w.min(73)).any(divider) {
+        return false;
+    }
+    (26..53).any(divider)
+        || rows
+            .filter(|&y| [54, 56, 58].iter().all(|&x| delta(at(3, y), at(x, y)) > 22))
+            .count()
+            >= 12
 }
 // DingTalk 7.8.5's expanded rail has a taller header. When an avatar
 // is not requested, clipping at y=52 must not move the Messages search
@@ -153,6 +178,9 @@ pub fn inspect_region(
             p.push(raw[(y * dpi / 96) * width + x * dpi / 96] & 0xffffff)
         }
     }
+    if kind == 0 && mismatched_wechat_rail(&p, w) {
+        return result;
+    }
     let at = |x: usize, y: usize| p[y * w + x];
     let mut best = (0, 0, 0, 0);
     // Match a compact, textured square bounded by the flat navigation rail.
@@ -233,6 +261,11 @@ pub fn inspect_region(
         }
     }
     let wide = matches!(kind, 3 | 4) && rail > 90;
+    // Compact DingTalk may hide its UIA nodes after a monitor change.
+    // Preserve only the detected square in DIPs for the next clipped read.
+    if kind == 3 && !wide && nav.message.is_none() && region.is_none() && best.0 >= 42 {
+        result.ding_anchor = Some([left, top, left + n, top + n].map(|v| v as i32));
+    }
     let x0 = if wide {
         cx.saturating_sub(12)
     } else {
@@ -299,6 +332,36 @@ pub fn inspect_region(
     }
     result
 }
+#[test]
+fn wechat_old_monitor_surface_is_not_an_avatar_or_a_confirmed_zero() {
+    for (reported, painted) in [(96, 192), (192, 96), (96, 96), (120, 120), (192, 192)] {
+        let (w, h) = (76 * reported / 96, 134 * reported / 96);
+        let pixels: Vec<_> = (0..w * h)
+            .map(|i| match (i % w * 96 / painted, i / w * 96 / painted) {
+                (60.., _) => 0xe2e2e2,
+                (12..48, 41..77) => 0xdcd0c0,
+                (36..51, 88..103) => 0xff4848,
+                (20..40, 94..110) => 0x00bc83,
+                _ => 0x747478,
+            })
+            .collect();
+        for avatar in [true, false] {
+            let obs = inspect_region(
+                &pixels,
+                w,
+                h,
+                reported,
+                0,
+                Some([12, 41, 48, 77]),
+                avatar,
+                Default::default(),
+            );
+            assert_eq!(obs.count, (painted == reported).then_some(1));
+            assert_eq!(obs.avatar.len() == 1600, avatar && reported == painted);
+        }
+    }
+}
+
 #[test]
 fn isolate_red_avatar() {
     let mut p = vec![0xf0f0f0; 200 * 240];

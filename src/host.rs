@@ -158,9 +158,9 @@ pub unsafe fn scan(all: bool) -> Vec<Candidate> {
     v.0.sort_by_key(|x| x.kind);
     v.0
 }
-// A readable copy of a cached zero doesn't prove that WeCom is still
-// refreshing its message counter. Its navigation can be suspended when
-// the entire window is outside every monitor. Keep ONLY the navigation
+// WeCom can suspend an entirely off-screen counter. Weixin can start
+// painting at the main window's scale even though the far-left parking
+// window has already switched to the left monitor's DPI. Keep ONLY the navigation
 // corner inside a monitor, under a disabled, fully transparent parent.
 // Never move an unverified (or partially transparent) surface on-screen.
 const PARK_FLAGS: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -524,7 +524,7 @@ impl Hosted {
             }
         }
         if !self.park.is_null() {
-            let (x, y, w, h) = if self.c.kind == 4 && invisible_park(self.park) {
+            let (x, y, w, h) = if matches!(self.c.kind, 0 | 4) && invisible_park(self.park) {
                 work_anchor(self.main, self.c.h, width, height).unwrap_or((x, y, width, height))
             } else {
                 (x, y, width, height)
@@ -549,8 +549,14 @@ impl Hosted {
             SetWindowRgn(self.frame, null_mut(), 0);
             return;
         }
+        // SetWindowRgn consumes frame-local pixels. Windows scales the
+        // region of a system-aware child again when compositing it on a
+        // different monitor. Scale the mask only, never its HWND bounds.
+        let host = GetDpiForWindow(self.main).max(1) as i32;
+        let native = GetDpiForWindow(self.frame).max(1) as i32;
+        let px = |v: i32| ((v * native + host / 2) / host).max(0);
         let d = dpi.max(64) as i32;
-        let r = 14 * d / 96;
+        let r = px(14 * d / 96);
         // The client covers the full host frame. A hit on its HWND cannot
         // reach Strata's WM_NCHITTEST. Expose a slim, curved resize grip
         // without changing the actual layout or size of the chat window.
@@ -562,8 +568,8 @@ impl Hosted {
         let mask = CreateRoundRectRgn(
             0,
             0,
-            (w - grip).max(1) + 1,
-            (h - grip).max(1) + 1,
+            px(w - grip).max(1) + 1,
+            px(h - grip).max(1) + 1,
             2 * r,
             2 * r,
         );
@@ -572,7 +578,7 @@ impl Hosted {
         }
         // Leave one continuous Strata caption above native interactive controls.
         for [left, top, right, bottom] in chrome::Title::new(self.c.kind, w, d).holes() {
-            let rect = CreateRectRgn(left, top, right, bottom);
+            let rect = CreateRectRgn(px(left), px(top), px(right), px(bottom));
             if !rect.is_null() {
                 CombineRgn(mask, mask, rect, RGN_DIFF);
                 DeleteObject(rect);
@@ -622,6 +628,22 @@ impl Hosted {
             self.layout(r, true);
         }
     }
+    // Verify the physical frame, not only the cached request or the
+    // client-to-frame offset. Both HWNDs can be aligned at the old DPI.
+    unsafe fn frame_matches(&self, r: RECT) -> bool {
+        let mut origin = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        let mut actual: RECT = zeroed();
+        GetParent(self.frame) == self.main
+            && ClientToScreen(self.main, &mut origin) != 0
+            && GetWindowRect(self.frame, &mut actual) != 0
+            && actual.left == origin.x
+            && actual.top == origin.y
+            && actual.right - actual.left == r.right - r.left
+            && actual.bottom - actual.top == r.bottom - r.top
+    }
     unsafe fn place_frame(&mut self, r: RECT, selected: bool, resizing: bool) {
         let final_fit = !resizing && self.reflow.is_some();
         if final_fit && !self.finish_resize() {
@@ -631,22 +653,25 @@ impl Hosted {
             return;
         }
         let active = selected && IsIconic(self.main) == 0 && IsWindowVisible(self.main) != 0;
-        let (width, height) = if !active && self.last_size.0 > 0 {
+        // Keep background clients untouched during same-scale resizes.
+        // A minimized main window has no useful target rectangle.
+        let minimized = IsIconic(self.main) != 0;
+        let dpi = if minimized && self.last_size.2 != 0 {
+            self.last_size.2
+        } else {
+            placement::layout_scale(self.main) as u32
+        };
+        let (width, height) = if !active && self.last_size.0 > 0 && self.last_size.2 == dpi {
             (self.last_size.0, self.last_size.1)
         } else {
             ((r.right - r.left).max(1), (r.bottom - r.top).max(1))
         };
-        let dpi = placement::layout_scale(self.main) as u32;
         // A client may try to minimize its own frame independently.
         let child_minimized = active && supported(self.c.kind) && IsIconic(self.c.h) != 0;
         let changed = self.shown != active || child_minimized;
         let resize = self.last_size != (width, height, dpi);
         let origin = if active { (r.left, r.top) } else { (0, 0) };
-        if !changed
-            && !resize
-            && origin == self.last_origin
-            && (!active || GetParent(self.frame) == self.main)
-        {
+        if !changed && !resize && origin == self.last_origin && (!active || self.frame_matches(r)) {
             // The last child resize can still be in flight even if this
             // frame already has the requested size. Never wait for a
             // synchronous pin on the interactive path in that case.
@@ -714,8 +739,6 @@ impl Hosted {
         if !simple && !self.finish_resize() {
             return;
         }
-        self.last_size = (width, height, dpi);
-        self.last_origin = origin;
         let (x, y) = origin;
         let flags = SWP_NOACTIVATE
             | SWP_DEFERERASE
@@ -724,7 +747,7 @@ impl Hosted {
             } else {
                 SWP_SHOWWINDOW
             };
-        SetWindowPos(
+        if SetWindowPos(
             self.frame,
             HWND_TOP,
             x,
@@ -732,7 +755,16 @@ impl Hosted {
             width,
             height,
             flags | if simple { SWP_NOSENDCHANGING } else { 0 },
-        );
+        ) == 0
+        {
+            self.last_size = (0, 0, 0);
+            return;
+        }
+        self.last_size = (width, height, dpi);
+        self.last_origin = origin;
+        if active && !simple && GetDpiForWindow(self.frame) != GetDpiForWindow(self.main) {
+            self.correct_rounding();
+        }
         #[cfg(all(test, feature = "live-check"))]
         let t1 = std::time::Instant::now();
         self.clip(active, width, height, dpi);
@@ -855,6 +887,34 @@ impl Hosted {
             RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
         ) != 0
     }
+    // A system-aware frame on a negative-origin monitor can be rounded
+    // when Windows converts back to physical pixels. Read the result once
+    // and correct only quantization error. Keep the logical target intact.
+    unsafe fn correct_rounding(&self) {
+        let (x, y) = self.last_origin;
+        let mut target = POINT { x, y };
+        let mut r: RECT = zeroed();
+        if ClientToScreen(self.main, &mut target) == 0 || GetWindowRect(self.frame, &mut r) == 0 {
+            return;
+        }
+        let (dx, dy) = (target.x - r.left, target.y - r.top);
+        if (dx != 0 || dy != 0) && dx.abs() <= 1 && dy.abs() <= 1 {
+            SetWindowPos(
+                self.frame,
+                null_mut(),
+                x + dx,
+                y + dy,
+                0,
+                0,
+                SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | SWP_NOOWNERZORDER
+                    | SWP_NOSENDCHANGING
+                    | SWP_DEFERERASE,
+            );
+        }
+    }
     // A system-aware frame translated with a per-monitor parent can
     // accumulate a pixel of rounding on odd moves. Move our own frame
     // only when its physical origin actually changed within the host.
@@ -890,6 +950,9 @@ impl Hosted {
                 | SWP_NOSENDCHANGING
                 | SWP_DEFERERASE,
         );
+        if GetDpiForWindow(self.frame) != GetDpiForWindow(self.main) {
+            self.correct_rounding();
+        }
     }
     // Native clients can move without any change to our size. Compare
     // both screen rectangles in one DPI context. Never touch pop-ups,
@@ -1304,7 +1367,7 @@ impl Hosted {
             return true;
         }
         let mut r: RECT = zeroed();
-        self.c.kind == 4
+        matches!(self.c.kind, 0 | 4)
             && invisible_park(self.park)
             && GetWindowRect(self.park, &mut r) != 0
             && r.left == rect.left
@@ -1394,12 +1457,37 @@ impl Hosted {
     }
 }
 impl App {
+    pub(super) unsafe fn frame_outdated(&self) -> bool {
+        if self.page != 0
+            || self.extra.slide.is_some()
+            || self.extra.motion.active
+            || self.extra.presence.hidden.is_some()
+            || IsIconic(self.h) != 0
+            || IsWindowVisible(self.h) == 0
+        {
+            return false;
+        }
+        let Some(v) = self.items.get(self.selected) else {
+            return false;
+        };
+        let mut r: RECT = zeroed();
+        if v.resizing() || GetClientRect(self.h, &mut r) == 0 {
+            return false;
+        }
+        let dpi = self.dpi();
+        r.left = self.side() * dpi / 96;
+        r.top = chrome::frame_top(v.c.kind, dpi);
+        !v.shown || v.last_size.2 != dpi as u32 || !v.frame_matches(r)
+    }
     pub unsafe fn align_clients(&mut self, changed: Option<(usize, HWND)>) {
         if self.extra.motion.active
             || self.extra.slide.is_some()
             || self.extra.presence.hidden.is_some()
         {
             return;
+        }
+        if changed.is_none() && self.frame_outdated() {
+            self.layout(false);
         }
         for v in &mut self.items {
             if changed.is_none_or(|(key, h)| v.watches(key, h)) {

@@ -149,6 +149,7 @@ pub fn deadline(kind: usize) -> u64 {
         120
     }
 }
+
 // Only show a known native frame. Hidden Qt splash, browser and shadow
 // windows must never be promoted merely because the process is running.
 unsafe extern "system" fn find_native(h: HWND, data: LPARAM) -> BOOL {

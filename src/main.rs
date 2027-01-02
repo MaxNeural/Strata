@@ -102,6 +102,7 @@ enum Action {
     Restore,
     All,
     Refresh,
+    WakeWeixin,
     CancelLaunch,
     Tray,
     Quit,
@@ -522,6 +523,7 @@ impl App {
     }
     unsafe fn action(&mut self, a: Action) {
         self.cancel_route();
+        self.extra.wx_recovery = None;
         if a == Action::Inert {
             return;
         }
@@ -955,6 +957,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             0
         }
         WM_DPICHANGED => {
+            // A native snap/move loop can consume the posted EVENT, and
+            // starting a second drag resets Motion::changed. Keep the DPI
+            // transition on this HWND until the outer loop has settled it.
+            SetPropW(h, placement::DPI_PENDING, 1usize as _);
             let r = *(b as *const RECT);
             SetWindowPos(
                 h,
@@ -963,8 +969,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
                 r.top,
                 r.right - r.left,
                 r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                // Pixels at the previous scale cannot be reused. Avoid
+                // copying the full foreign client during the DPI callback.
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_DEFERERASE,
             );
+            PostMessageW(h, EVENT, msg as _, 0);
             0
         }
         WM_CREATE => {
@@ -1074,7 +1083,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
                 app.motion_size();
                 draw = app.extra.motion.active && app.page == 0 && IsIconic(h) == 0;
             }) {
-                if draw {
+                if draw && GetPropW(h, placement::DPI_PENDING).is_null() {
                     // Update our rail/edges only, outside the mutable App
                     // borrow. A recursive UpdateWindow can block on client
                     // painting even if the child itself hasn't changed size.
@@ -1231,6 +1240,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                 app = desktop::during(app, || {
                     DefWindowProcW(h, WM_NCLBUTTONDOWN, HTCAPTION as _, point);
                 });
+                app.finish_native_move();
                 continue;
             }
         }
@@ -1299,16 +1309,22 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                             app.layout(false)
                         }
                         WM_SHOWWINDOW => app.layout(false),
+                        WM_DPICHANGED => {
+                            app.settle_display();
+                        }
                         WM_EXITSIZEMOVE => {
-                            app.extra.motion.end();
-                            if b != 0 {
-                                app.sync_extra();
-                                app.place_windows(false, true);
-                            } else if let Some(client) = app.items.get(app.selected) {
-                                client.anchor();
+                            if !app.extra.motion.active {
+                                if !app.settle_display() {
+                                    if b != 0 || app.frame_outdated() {
+                                        app.sync_extra();
+                                        app.place_windows(false, true);
+                                    } else if let Some(client) = app.items.get(app.selected) {
+                                        client.anchor();
+                                    }
+                                }
+                                app.poll_clients();
+                                app.remember();
                             }
-                            app.poll_clients();
-                            app.remember();
                         }
                         WM_DISPLAYCHANGE => {
                             app.hide_tip();
@@ -1385,6 +1401,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                     }
                     app.prune();
                     app.watch_presence();
+                    app.settle_display();
                     app.service_client_frame();
                     if std::mem::take(&mut app.extra.verify_badges) {
                         app.verify_badge_surface();
@@ -1550,11 +1567,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
             app = desktop::during(app, || {
                 DispatchMessageW(&msg);
             });
-            if app.extra.motion.active {
-                KillTimer(h, motion::RESIZE_TIMER);
-                app.extra.motion.end();
-                app.layout(false);
-            }
+            app.finish_native_move();
         } else {
             DispatchMessageW(&msg);
         }

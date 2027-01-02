@@ -1,4 +1,4 @@
-# Strata v0.5.1 界面预览
+# Strata v0.5.2 界面预览
 
 [项目首页](../README.md) · [使用指南](./USAGE.md) · [下载便携版](https://github.com/MaxNeural/Strata/releases/latest)
 

@@ -60,6 +60,12 @@ impl Travel {
             return false;
         }
         desktop::resize(h, |app| {
+            // The cached origin belongs to the old monitor until the
+            // pending resize has run. Anchoring to it here can trigger a
+            // second cross-process move on each pointer sample.
+            if app.extra.motion.changed || !GetPropW(h, placement::DPI_PENDING).is_null() {
+                return;
+            }
             if let Some(client) = app.items.get(app.selected) {
                 client.anchor();
             }

@@ -702,6 +702,24 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
         return false;
     }
     let mut ok = GetWindowRgn(v.frame, mask) > 1;
+    let mut bounds: RECT = zeroed();
+    GetRgnBox(mask, &mut bounds);
+    // Use the per-monitor caller's physical units. A system-aware child
+    // can have the correct outer rectangle but a half-size visible region.
+    let width = f[2] - f[0];
+    let height = f[3] - f[1];
+    let margin = 32 * d / 96;
+    ok &= PtInRegion(mask, width - margin, height - margin) != 0
+        && PtInRegion(mask, margin, height - margin) != 0
+        && PtInRegion(mask, width - margin, height / 2) != 0;
+    if !ok {
+        println!(
+            "client={}x{} mask={:?}",
+            width,
+            height,
+            [bounds.left, bounds.top, bounds.right, bounds.bottom]
+        );
+    }
     let (mut hits, mut routed) = (0usize, 0usize);
     let rows = if v.c.kind == 0 { 32 } else { 28 };
     let xs = f[0] + 12 * d / 96..f[2] - 110 * d / 96;

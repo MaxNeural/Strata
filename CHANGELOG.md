@@ -2,6 +2,14 @@
 
 [使用说明](./docs/USAGE.md) · [查看发行版](https://github.com/MaxNeural/Strata/releases)
 
+## 0.5.2 修复跨屏后聊天窗口错位
+
+[下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.2) · [与 0.5.1 比较](https://github.com/MaxNeural/Strata/compare/v0.5.1...v0.5.2)
+
+- 松手后按目标屏幕的工作区调整窗口，同时检查侧栏、聊天容器和客户端三者的位置。副屏放在主屏左侧或竖放时同样适用。
+- 修正企微、钉钉在不同缩放比例下的边缘裁剪。移动结束后再按新比例绘制边框和侧栏。
+- 切屏期间保留已确认的头像和未读数，丢弃旧缩放比例下的过期结果。首次读到零会再确认一次。
+
 ## 0.5.1 托盘未读卡片与「暂不处理」
 
 [下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.1) · [与 0.5.0 比较](https://github.com/MaxNeural/Strata/compare/v0.5.0...v0.5.1)

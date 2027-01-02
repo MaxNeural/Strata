@@ -232,6 +232,83 @@ pub unsafe fn locate(id: u32, kind: usize, unique: bool) -> Option<Address> {
     }
 }
 
+// This is a manual recovery action. Never force a hidden Qt frame visible:
+// the native HWND can be visible while the chat view remains suspended.
+// Leave attachment to the regular visible-window picker.
+impl App {
+    pub(crate) fn blank_weixin(&self) -> Option<&Hosted> {
+        self.items
+            .iter()
+            .find(|v| v.c.kind == 0 && v.avatar.is_empty() && v.watch.always_blank())
+    }
+    pub(crate) unsafe fn request_weixin_recovery(&mut self) {
+        let expected = self.extra.paths[0].clone();
+        if !launch::supports(0, std::path::Path::new(&expected)) || !self.list.is_empty() {
+            self.status = "请先刷新独立窗口列表".into();
+            return;
+        }
+        let blank = self
+            .blank_weixin()
+            .map(|v| (v.c.pid, v.c.h as usize, v.frame as usize, v.c.start));
+        let mounted: Vec<_> = self.items.iter().map(|v| v.c.pid).collect();
+        let token = std::sync::Arc::new(());
+        let weak = std::sync::Arc::downgrade(&token);
+        let since = Instant::now();
+        let job = std::thread::Builder::new()
+            .name("Strata Weixin".into())
+            .spawn(move || {
+                let mut owners = Vec::<(u32, HWND)>::new();
+                if EnumWindows(Some(collect_wechat), &mut owners as *mut _ as _) == 0 {
+                    return;
+                }
+                owners.retain(|(id, _)| {
+                    image(*id).is_some_and(|p| p.eq_ignore_ascii_case(&expected))
+                });
+                let ids: Vec<_> = owners.iter().map(|(id, _)| *id).collect();
+                for (id, owner) in owners {
+                    if ids.iter().filter(|p| **p == id).count() != 1
+                        || !blank.map_or_else(|| !mounted.contains(&id), |b| b.0 == id)
+                    {
+                        continue;
+                    }
+                    let Some(start) = detect::process_time(id) else {
+                        continue;
+                    };
+                    let Some(address) = locate(id, 0, wechat_guid_owner(&ids) == Some(id)) else {
+                        continue;
+                    };
+                    let valid = || {
+                        weak.strong_count() != 0
+                            && since.elapsed() < Duration::from_secs(3)
+                            && pid(owner) == id
+                            && wechat_tray(&detect::class(owner))
+                            && detect::process_time(id) == Some(start)
+                            && blank.is_none_or(|(_, h, parent, t)| {
+                                t == start
+                                    && pid(h as HWND) == id
+                                    && GetParent(h as HWND) as usize == parent
+                            })
+                    };
+                    if valid() {
+                        let _ = access::open_client_icon(0, address, valid);
+                    }
+                    break;
+                }
+            });
+        if job.is_ok() {
+            self.extra.wx_recovery = Some(token);
+            self.status = if blank.is_some() {
+                "请点完成查看微信，仍空白时请双击微信托盘图标"
+            } else {
+                "主窗打开后请点刷新发现，未打开时请双击微信托盘图标"
+            }
+            .into();
+        } else {
+            self.status = "请从托盘打开微信主窗口".into();
+        }
+    }
+}
+
 struct Mask {
     address: Address,
     id: u32,

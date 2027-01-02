@@ -24,14 +24,14 @@ Get-Command cargo, x86_64-w64-mingw32-windres
 ## 构建和验证
 
 ```powershell
-$out = '.\dist\0.5.1'
+$out = '.\dist\0.5.2'
 .\build.ps1 -Test -OutputDirectory $out
 .\verify-release.ps1 -Directory $out -Package
 ```
 
 脚本生成 `Strata.exe` 和 `Strata.exe.sha256`，运行独立的 `--self-test`，再由验证脚本核对产品资源、架构和摘要。`-Package` 将 EXE、摘要、项目许可证和第三方声明打包，逐项校验后生成 ZIP 的 SHA-256 文件。已有程序正在运行时，请选择另一个输出目录。
 
-图标由 `build.rs` 从[矢量源文件](../previews/stacked-bubbles.svg)生成。0.5.1 还会在构建时调用 Windows 的字体渲染接口，生成未读数字和加号的识别模板。请在 Windows 上构建，字体和工具链差异可能影响产物摘要。`Strata.manifest` 和版本信息会随图标一起嵌入 EXE。默认不设置更新地址。
+图标由 `build.rs` 从[矢量源文件](../previews/stacked-bubbles.svg)生成。0.5.2 还会在构建时调用 Windows 的字体渲染接口，生成未读数字和加号的识别模板。请在 Windows 上构建，字体和工具链差异可能影响产物摘要。`Strata.manifest` 和版本信息会随图标一起嵌入 EXE。默认不设置更新地址。
 
 ## 完整回归
 

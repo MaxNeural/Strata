@@ -7,6 +7,7 @@ struct Screen {
     monitor: HMONITOR,
     work: RECT,
     dpi: i32,
+    primary: bool,
 }
 unsafe extern "system" fn screen(m: HMONITOR, _dc: HDC, _r: *mut RECT, arg: LPARAM) -> BOOL {
     let mut info: MONITORINFO = zeroed();
@@ -19,6 +20,7 @@ unsafe extern "system" fn screen(m: HMONITOR, _dc: HDC, _r: *mut RECT, arg: LPAR
             monitor: m,
             work: info.rcWork,
             dpi: x as i32,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
         });
     }
     1
@@ -26,10 +28,13 @@ unsafe extern "system" fn screen(m: HMONITOR, _dc: HDC, _r: *mut RECT, arg: LPAR
 unsafe fn screens() -> Vec<Screen> {
     let mut v: Vec<Screen> = vec![];
     EnumDisplayMonitors(null_mut(), null(), Some(screen), &mut v as *mut _ as _);
-    v.sort_by_key(|m| m.dpi);
+    // Always return to the primary last, regardless of scale, enumeration
+    // order, negative origins, or a portrait display on the left.
+    v.sort_by_key(|m| (m.primary, m.dpi));
     for s in &v {
         println!(
-            "monitor dpi={} work={}x{} origin={},{}",
+            "monitor primary={} dpi={} work={}x{} origin={},{}",
+            s.primary,
             s.dpi,
             s.work.right - s.work.left,
             s.work.bottom - s.work.top,
@@ -40,8 +45,157 @@ unsafe fn screens() -> Vec<Screen> {
     v
 }
 
-unsafe fn visit(mut app: Box<App>, s: Screen) -> (Box<App>, bool) {
+impl Screen {
+    fn contains(self, [l, t, r, b]: [i32; 4]) -> bool {
+        l >= self.work.left && t >= self.work.top && r <= self.work.right && b <= self.work.bottom
+    }
+    unsafe fn fit(self, app: &App, index: usize) -> bool {
+        let Some(item) = app.items.get(index) else {
+            return false;
+        };
+        app.selected == index
+            && !item.parked()
+            && item.c.valid()
+            && MonitorFromWindow(app.h, MONITOR_DEFAULTTONULL) == self.monitor
+            && GetDpiForWindow(app.h) as i32 == self.dpi
+            && self.contains(rect_of(app.h))
+            && app.side() == 216
+            && exact(app, index)
+    }
+}
+
+// The timed sections cover synchronous UI-thread work only. They exclude
+// deliberate pacing, asynchronous DWM presentation and test observations.
+fn timing(label: &str, samples: &mut [u128]) {
+    samples.sort_unstable();
+    let n = samples.len();
+    println!(
+        "sync={label} n={n} p95_us={} max_us={} over16ms={} over50ms={}",
+        samples[(n * 95).div_ceil(100) - 1],
+        samples[n - 1],
+        samples.iter().filter(|&&us| us > 16_667).count(),
+        samples.iter().filter(|&&us| us > 50_000).count()
+    );
+}
+
+// Compare the inside of Strata's own avatar with its 40x40 model. Keep
+// away from the circular edge, unread dot and overlaid platform mark. A
+// GDI+ bicubic stretch at 200% may blend adjacent pixels.
+unsafe fn portrait_matches(app: &App, row: usize, image: &[u32]) -> bool {
+    if image.len() != 1600 {
+        return false;
+    }
+    let dc = GetDC(app.h);
+    if dc.is_null() {
+        return false;
+    }
+    let d = app.dpi();
+    let mut good = 0;
+    for y in [9, 12, 15, 18, 21, 24] {
+        for x in [9, 12, 15, 18, 21] {
+            let actual = GetPixel(dc, (28 + x) * d / 96, (86 + row as i32 * 68 + y) * d / 96);
+            let expected = image[(y * 40 + x) as usize];
+            let rgb = actual.swap_bytes() >> 8;
+            if actual != u32::MAX
+                && [0u32, 8, 16].into_iter().all(|shift| {
+                    ((rgb >> shift) & 255u32).abs_diff((expected >> shift) & 255) <= 45
+                })
+            {
+                good += 1;
+            }
+        }
+    }
+    ReleaseDC(app.h, dc);
+    good >= 21
+}
+
+unsafe fn indicators(app: &App, i: usize) -> bool {
+    let Some(item) = app.items.get(i) else {
+        return false;
+    };
+    let Some(row) = i.checked_sub(app.scroll) else {
+        return false;
+    };
+    if item.parked() || !item.c.valid() || app.selected != i {
+        return false;
+    }
+    let avatar = portrait_matches(app, row, &item.avatar);
+    let drawn = row_lit(app.h, row, false, app.dpi());
+    let observation = badge::read(
+        item.c.h,
+        item.c.kind,
+        None,
+        true,
+        item.watch.observed_navigation(),
+        true,
+    );
+    let available = observation.as_ref().is_some_and(|o| o.avatar.len() == 1600);
+    let source = observation.and_then(|o| o.count.map(|n| (n, o.unknown)));
+    let model = (item.unread, item.watch.unknown);
+    let reliable = item.watch.reliable() && !item.watch.provisional();
+    if !reliable {
+        let probe = badge::read(
+            item.c.h,
+            item.c.kind,
+            None,
+            false,
+            item.watch.observed_navigation(),
+            true,
+        )
+        .and_then(|o| o.count);
+        let history = &item.watch.samples;
+        println!(
+            "no_avatar={probe:?} nav={:?} paused={} provisional={} recent={:?}",
+            item.watch.observed_navigation().message,
+            item.watch.paused,
+            item.watch.provisional(),
+            &history[history.len().saturating_sub(6)..]
+        );
+    }
+    println!("row={} portrait_drawn={avatar} avatar_region={available} source_count_dot={source:?} model_count_dot={model:?} reliable={reliable} rail_positive={drawn:?}",row+1);
+    // A prior valid portrait may be retained even if the client cannot
+    // supply a new frame. Never treat an unreadable badge as a zero.
+    avatar && reliable && source == Some(model) && drawn == Some(model.0 > 0)
+}
+
+unsafe fn verify_rail(mut app: Box<App>, index: usize, stage: &str) -> (Box<App>, bool) {
+    // An observation can change between painting and the independent
+    // probe. Retry through normal dispatch without forcing a redraw.
+    for retry in 0..=3 {
+        if retry != 0 {
+            app = pump(app, 280, false);
+        }
+        if indicators(&app, index) {
+            println!("rail_at={stage} retries={retry} ok=true");
+            return (app, true);
+        }
+    }
+    println!("rail_at={stage} ok=false");
+    (app, false)
+}
+
+unsafe fn visit(
+    mut app: Box<App>,
+    s: Screen,
+    index: usize,
+    live: bool,
+    lost_size: bool,
+) -> (Box<App>, bool) {
     let h = app.h;
+    if app.selected != index || index >= app.items.len() {
+        return (app, false);
+    }
+    let client = app.items[index].c.h;
+    let kind = app.items[index].c.kind;
+    let seq = 1 + app.items[..index]
+        .iter()
+        .filter(|v| v.c.kind == kind)
+        .count();
+    let from = GetDpiForWindow(h);
+    println!(
+        "account={}#{seq} from_dpi={from} to_dpi={} lost_size={lost_size}",
+        APPS[kind].0, s.dpi
+    );
     let mut r: RECT = zeroed();
     if GetWindowRect(h, &mut r) == 0 {
         return (app, false);
@@ -53,9 +207,13 @@ unsafe fn visit(mut app: Box<App>, s: Screen) -> (Box<App>, bool) {
     };
     let mut move_to = caption::Travel::new(r, start, 3);
     let mut applied = true;
+    let mut moves = Vec::with_capacity(12);
+    let mut translations = Vec::with_capacity(12);
     app = desktop::during(app, || {
         SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
         for p in 1..=12 {
+            let prior_dpi = GetDpiForWindow(h);
+            let t = Instant::now();
             applied &= move_to.apply(
                 h,
                 POINT {
@@ -63,14 +221,39 @@ unsafe fn visit(mut app: Box<App>, s: Screen) -> (Box<App>, bool) {
                     y: start.y + (target.y - r.top) * p / 12,
                 },
             );
+            let us = t.elapsed().as_micros();
+            moves.push(us);
+            if prior_dpi == GetDpiForWindow(h) {
+                translations.push(us);
+            } else {
+                println!("dpi_change_us={us}");
+            }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        // A nested native size loop may consume WM_SIZE before the outer
+        // move ends. Simulate the missing flag on owned fixtures only.
+        if lost_size && !live {
+            applied &= desktop::resize(h, |a| a.extra.motion.changed = false);
         }
         SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
     });
     app = pump(app, 375, false);
-    let moved = MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == s.monitor
-        && GetDpiForWindow(h) as i32 == s.dpi
-        && exact(&app, app.selected);
+    timing("move", &mut moves);
+    if !translations.is_empty() {
+        timing("translation", &mut translations);
+    }
+    let moved = s.fit(&app, index);
+    let Some(item) = app.items.get(index).filter(|v| v.c.h == client) else {
+        return (app, false);
+    };
+    println!("move_fit={moved} host={:?} frame={:?} child={:?} dpi_host={} dpi_layout={} dpi_frame={} dpi_child={}",
+        rect_of(h),rect_of(item.frame),rect_of(client),GetDpiForWindow(h),app.dpi(),
+        GetDpiForWindow(item.frame),GetDpiForWindow(client));
+    // A resize can conceal stale pixels left by the display transition.
+    let mut rail = true;
+    if live {
+        (app, rail) = verify_rail(app, index, "move");
+    }
     let mut base: RECT = zeroed();
     GetWindowRect(h, &mut base);
     // WM_DPICHANGED preserves logical dimensions. Alternate sizes if the
@@ -91,9 +274,11 @@ unsafe fn visit(mut app: Box<App>, s: Screen) -> (Box<App>, bool) {
             y: 640 * s.dpi / 96,
         },
     );
+    let mut sizes = Vec::with_capacity(10);
     app = desktop::during(app, || {
         SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
         for p in 1..=10 {
+            let t = Instant::now();
             let dx = goal_w - (base.right - base.left);
             let dy = goal_h - (base.bottom - base.top);
             applied &= border.apply(
@@ -103,34 +288,100 @@ unsafe fn visit(mut app: Box<App>, s: Screen) -> (Box<App>, bool) {
                     y: initial.y + dy * p / 10,
                 },
             );
-            std::thread::sleep(Duration::from_millis(8));
+            // Service this host's native timers during the nested size loop.
+            let mut msg = zeroed();
+            for _ in 0..4 {
+                if PeekMessageW(&mut msg, h, WM_TIMER, WM_TIMER, PM_REMOVE) == 0 {
+                    break;
+                }
+                DispatchMessageW(&msg);
+            }
+            sizes.push(t.elapsed().as_micros());
+            std::thread::sleep(Duration::from_millis(16));
         }
         SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
     });
     app = pump(app, 400, false);
-    let hosted = app.items.get(app.selected).map(|v| v.c.kind);
-    let aligned = exact(&app, app.selected);
-    let chrome = caption_grid(&app, false);
+    timing("resize", &mut sizes);
+    let aligned = s.fit(&app, index);
+    let chrome = aligned && caption_grid(&app, false);
     let actual = rect_of(h);
     let resized = actual != [base.left, base.top, base.right, base.bottom]
         && actual[2] - actual[0] == goal_w
         && actual[3] - actual[1] == goal_h;
-    let ok = applied && aligned && chrome && moved && resized;
-    println!("client={hosted:?} target_dpi={} host_dpi={} layout_dpi={} move_exact={moved} resized={resized} resize_exact={aligned} header={chrome} ok={ok}",s.dpi,GetDpiForWindow(h),app.dpi());
+    ShowWindow(h, SW_MAXIMIZE);
+    app = pump(app, 425, false);
+    let maximized = IsZoomed(h) != 0 && s.fit(&app, index);
+    let max_rect = rect_of(h);
+    ShowWindow(h, SW_RESTORE);
+    app = pump(app, 425, false);
+    let restored = IsZoomed(h) == 0 && s.fit(&app, index) && rect_of(h) == actual;
+    if live {
+        let after_restore;
+        (app, after_restore) = verify_rail(app, index, "restore");
+        rail &= after_restore;
+    }
+    let same = app.items.get(index).is_some_and(|v| v.c.h == client);
+    let ok =
+        applied && same && aligned && chrome && moved && resized && maximized && restored && rail;
+    println!("account={}#{seq} dpi={} move_fit={moved} resized={resized} resize_fit={aligned} header={chrome} zoom={max_rect:?} max_fit={maximized} restored={restored} rail_checked={live} ok={ok}",APPS[kind].0,s.dpi);
     (app, ok)
 }
 
-unsafe fn exercise(mut app: Box<App>, displays: &[Screen]) -> (Box<App>, bool) {
-    let mut ok = !displays.is_empty() && !app.items.is_empty();
-    for i in 0..app.items.len() {
+unsafe fn exercise(mut app: Box<App>, displays: &[Screen], live: bool) -> (Box<App>, bool) {
+    let Some(primary) = displays.last().filter(|m| m.primary && displays.len() >= 2) else {
+        println!("cross-screen check needs an extended desktop");
+        return (app, false);
+    };
+    let clients: Vec<_> = app.items.iter().map(|v| v.c.h).collect();
+    app.cfg["compact"] = json!(false);
+    app.layout(false);
+    let mut ok = !clients.is_empty();
+    let home = placement::Bounds::from_cfg(
+        &json!({"bounds":{
+            "x":primary.work.left+20, "y":primary.work.top+20,
+            "width":1280*primary.dpi/96, "height":830*primary.dpi/96, "max":false
+        }}),
+        primary.work,
+        primary.dpi,
+    );
+    for (i, child) in clients.iter().enumerate() {
+        if app.items.get(i).is_none_or(|v| v.c.h != *child) {
+            return (app, false);
+        }
         app.action(Action::Select(i));
+        // Recreate the reported oversized starting geometry for each
+        // client before dragging from the main display to the portrait one.
+        ok &= SetWindowPos(
+            app.h,
+            null_mut(),
+            home.x,
+            home.y,
+            home.width,
+            home.height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        ) != 0;
         app = pump(app, 285, false);
-        for &display in displays.iter().chain(displays.first()) {
-            let pass;
-            (app, pass) = visit(app, display);
-            ok &= pass;
+        let ready = primary.fit(&app, i);
+        println!(
+            "primary_start slot={} rect={:?} fit={ready}",
+            i + 1,
+            rect_of(app.h)
+        );
+        ok &= ready;
+        for lost_size in [false, true] {
+            if lost_size && live {
+                break;
+            }
+            for &display in displays {
+                let pass;
+                (app, pass) = visit(app, display, i, live, lost_size);
+                ok &= pass;
+            }
         }
     }
+    ok &=
+        app.items.len() == clients.len() && app.items.iter().zip(clients).all(|(v, h)| v.c.h == h);
     (app, ok)
 }
 
@@ -142,7 +393,7 @@ fn switch_screens() {
         let _com = notify::Apartment::enter();
         let displays = screens();
         let (app, _children) = install();
-        let (app, ok) = exercise(app, &displays);
+        let (app, ok) = exercise(app, &displays, false);
         finish(app);
         assert!(ok);
     }
@@ -153,6 +404,20 @@ unsafe fn actual(idle: bool) {
     let _com = notify::Apartment::enter();
     let displays = screens();
     let before = standalone_clients();
+    if !idle {
+        assert!(
+            displays.len() >= 2,
+            "cross-screen check requires two displays"
+        );
+        if let Ok(expected) = std::env::var("STRATA_EXPECT_WEIXIN") {
+            assert_eq!(
+                before.iter().filter(|(c, _)| c.kind == 0).count(),
+                expected
+                    .parse::<usize>()
+                    .expect("expected Weixin window count")
+            );
+        }
+    }
     let mut app = test_host();
     app.cfg["badge"] = json!(!idle);
     app.cfg["combine_tray"] = json!(false);
@@ -199,7 +464,7 @@ unsafe fn actual(idle: bool) {
         );
     } else if ok {
         let pass;
-        (app, pass) = exercise(app, &displays);
+        (app, pass) = exercise(app, &displays, true);
         ok &= pass;
     }
     while !app.restore_all() {
@@ -207,9 +472,10 @@ unsafe fn actual(idle: bool) {
     }
     settle(&mut app, 650);
     finish(app);
-    for (c, state) in &before {
+    for (i, (c, state)) in before.iter().enumerate() {
         let same = State::get(c).is_some_and(|s| state.compare(&s, c.kind));
-        println!("kind={} restored={same}", c.kind);
+        let seq = 1 + before[..i].iter().filter(|(v, _)| v.kind == c.kind).count();
+        println!("account={}#{seq} restored={same}", APPS[c.kind].0);
         ok &= same;
     }
     let _ = fs::remove_file(path);

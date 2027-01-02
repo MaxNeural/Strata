@@ -532,9 +532,20 @@ impl App {
         };
         let mut rect: RECT = zeroed();
         GetClientRect(self.h, &mut rect);
-        let (w, h) = (rect.right - p.side, rect.bottom);
+        let dpi = self.dpi();
+        // On the transition frame, reuse only Strata's own cached bands
+        // at the new scale. Rebuild them at native resolution on release.
+        let scaled = dpi != p.dpi && !GetPropW(self.h, placement::DPI_PENDING).is_null();
+        let to_cache = |v: i32| {
+            if scaled {
+                (v * p.dpi + dpi / 2) / dpi
+            } else {
+                v
+            }
+        };
+        let (w, h) = (to_cache(rect.right) - p.side, to_cache(rect.bottom));
         let px = |v: i32| v * p.dpi / 96;
-        if self.dpi() != p.dpi
+        if (dpi != p.dpi && !scaled)
             || self.side() * p.dpi / 96 != p.side
             || w < px(550)
             || h < px(380)
@@ -542,7 +553,19 @@ impl App {
         {
             return false;
         }
-        p.present(dc, w, h)
+        if !scaled {
+            return p.present(dc, w, h);
+        }
+        let saved = SaveDC(dc);
+        if saved == 0 {
+            return false;
+        }
+        let result = SetMapMode(dc, MM_ANISOTROPIC) != 0
+            && SetWindowExtEx(dc, w + p.side, h, null_mut()) != 0
+            && SetViewportExtEx(dc, rect.right, rect.bottom, null_mut()) != 0
+            && p.present(dc, w, h);
+        RestoreDC(dc, saved);
+        result
     }
 }
 impl Parts {

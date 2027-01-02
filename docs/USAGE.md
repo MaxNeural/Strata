@@ -39,6 +39,12 @@ Strata 把已经登录的聊天主窗口放进同一个桌面窗口。登录、�
 
 两类快捷键都默认关闭。录制时用 Ctrl、Alt、Shift、Win 中的一个或多个修饰键加主键。「设置 → 窗口行为」里可以调整关闭方式、合并托盘图标和 Esc 防误触。
 
+## 跨屏移动
+
+按住「我的账号」旁的空白，把窗口拖到另一块屏幕。松手后，Strata 会根据目标屏幕的缩放和可用空间重新排列侧栏与聊天区。跨屏过程中会暂时保留已确认的头像和未读状态。聊天软件内部字号可能仍然由客户端自己决定。
+
+如果只想让某个账号单独使用副屏，右键账号选择「弹出窗口」，再把独立窗口移到副屏。
+
 ## 未读提醒怎么看
 
 在「设置」首页开启「未读消息检测」，点「完成」。点击侧栏的「只看未读」筛选账号，再点「显示全部」取消筛选。
@@ -67,12 +73,12 @@ Strata 根据客户端已绘制的局部角标、可访问性信息和系统通�
 
 ## 升级与回退
 
-### 从旧版升级到 0.5.1
+### 从旧版升级到 0.5.2
 
-1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.1 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.1) 下载 `Strata-0.5.1-win64.zip`，**先解压到另一个文件夹**。
+1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.2 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.2) 下载 `Strata-0.5.2-win64.zip`，**先解压到另一个文件夹**。
 2. 在正在运行的旧版中打开「设置 → 关于 → 本地升级」，选择刚解压出的 `Strata.exe`。旁边要保留配套的 `Strata.exe.sha256`。
 3. 核对来源、目标版本和校验值，确认升级。Strata 会先弹出已接入的窗口，再替换程序、重启并尝试接回原来的窗口。聊天客户端请保持登录。
-4. 打开「设置 → 关于」，确认显示 **Strata v0.5.1**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
+4. 打开「设置 → 关于」，确认显示 **Strata v0.5.2**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
 
 ### 手动替换或回退
 
@@ -81,10 +87,10 @@ Strata 根据客户端已绘制的局部角标、可访问性信息和系统通�
 <details>
 <summary>如何核对下载文件</summary>
 
-在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.1/Strata-0.5.1-win64.zip.sha256)中开头的 64 位摘要对照。
+在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.2/Strata-0.5.2-win64.zip.sha256)中开头的 64 位摘要对照。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Strata-0.5.1-win64.zip
+Get-FileHash -Algorithm SHA256 .\Strata-0.5.2-win64.zip
 ```
 
 ZIP 旁边的 `.zip.sha256` 用于核对下载，包内的 `Strata.exe.sha256` 用于程序内升级，两份摘要对应不同文件。只接受来自可信发布页的文件。这个发行包没有配置在线更新服务。

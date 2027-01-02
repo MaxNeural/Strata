@@ -681,18 +681,60 @@ fn route_filters() {
     assert!(!chat_list("search_chatlist"));
 }
 
-// Invoke only the registered DingTalk button in Explorer. A menu, notification,
+// Invoke only the registered client button in Explorer. A menu, notification,
 // toast, login page or stale/occluded rectangle is never an acceptable target.
 pub unsafe fn open_ding_icon(owner: HWND, active: impl Fn() -> bool) -> Option<()> {
     let id = pid(owner);
+    open_client_icon(
+        3,
+        shell_icons::Address::Window(owner as usize, 1000),
+        || active() && pid(owner) == id && detect::class(owner) == "CTrayUIMgr_ClassName",
+    )
+}
+
+fn tray_button(kind: usize, name: &str) -> bool {
+    let s = name.trim().to_ascii_lowercase();
+    match kind {
+        0 => ["微信", "wechat", "weixin"].iter().any(|word| {
+            s.strip_prefix(word).is_some_and(|suffix| {
+                suffix.is_empty() || suffix.starts_with([' ', '(', '（', '\n'])
+            })
+        }),
+        3 => s.starts_with("钉钉") || s.starts_with("dingtalk"),
+        _ => false,
+    }
+}
+
+#[test]
+fn tray_button_excludes_other_platforms_and_helpers() {
+    for name in ["微信", "WeChat", "Weixin (1)", "微信（2）"] {
+        assert!(tray_button(0, name));
+    }
+    for name in [
+        "企业微信",
+        "微信输入法",
+        "微信开发者工具",
+        "微信读书",
+        "WeChatWork",
+        "钉钉",
+        "",
+    ] {
+        assert!(!tray_button(0, name));
+    }
+    assert!(tray_button(3, "DingTalk"));
+    assert!(!tray_button(3, "WeChat"));
+}
+
+pub(crate) unsafe fn open_client_icon(
+    kind: usize,
+    address: shell_icons::Address,
+    active: impl Fn() -> bool,
+) -> Option<()> {
     let rect = || -> Option<RECT> {
-        if !active() || pid(owner) != id || detect::class(owner) != "CTrayUIMgr_ClassName" {
+        if !active() {
             return None;
         }
-        let mut icon: NOTIFYICONIDENTIFIER = zeroed();
-        icon.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as _;
-        icon.hWnd = owner;
-        icon.uID = 1000;
+        let icon = address.icon();
         let mut r: RECT = zeroed();
         if Shell_NotifyIconGetRect(&icon, &mut r) != 0
             || !(8..=216).contains(&(r.right - r.left))
@@ -735,8 +777,7 @@ pub unsafe fn open_ding_icon(owner: HWND, active: impl Fn() -> bool) -> Option<(
                 return None;
             }
             let name = element.CurrentName().ok()?.to_string();
-            if (name.trim().starts_with("钉钉")
-                || name.trim().to_lowercase().starts_with("dingtalk"))
+            if tray_button(kind, &name)
                 && element.CurrentProcessId().ok()? as u32 == pid(shell)
                 && element.CurrentIsEnabled().ok()?.as_bool()
                 && !element.CurrentIsOffscreen().ok()?.as_bool()
@@ -744,7 +785,7 @@ pub unsafe fn open_ding_icon(owner: HWND, active: impl Fn() -> bool) -> Option<(
                 let current = rect()?;
                 if under() != shell
                     || PtInRect(&current, point) == 0
-                    || !scan(false).iter().all(|v| v.kind != 3)
+                    || !scan(false).iter().all(|v| v.kind != kind)
                     || !active()
                 {
                     return None;

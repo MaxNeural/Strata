@@ -1421,6 +1421,33 @@ fn park_switch_restore() {
             assert_ne!(PtInRegion(region, 150, 120), 0);
             assert_eq!(PtInRegion(region, 824, 10), 0);
             DeleteObject(region);
+            // A stale frame can still contain a perfectly aligned child.
+            // Repeating the same layout must verify the OS rectangle too.
+            assert_ne!(
+                SetWindowPos(
+                    v.frame,
+                    null_mut(),
+                    432,
+                    0,
+                    1270,
+                    890,
+                    SWP_NOZORDER | SWP_NOACTIVATE
+                ),
+                0
+            );
+            v.layout(size, true);
+            let mut expected = POINT {
+                x: size.left,
+                y: size.top,
+            };
+            assert_ne!(ClientToScreen(host, &mut expected), 0);
+            let mut fixed: RECT = zeroed();
+            assert_ne!(GetWindowRect(v.frame, &mut fixed), 0);
+            assert_eq!((fixed.left, fixed.top), (expected.x, expected.y));
+            assert_eq!(
+                (fixed.right - fixed.left, fixed.bottom - fixed.top),
+                (844, 690)
+            );
         }
         ShowWindow(host, SW_HIDE);
         v.layout(size, true);
@@ -1458,6 +1485,11 @@ fn clipped_client_dc_in_another_process() {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let (_f, c) = spawn(70);
+        // The synthetic HWND may become visible before its first paint
+        // completes. Publish mode 0 (six messages) and flush its GDI batch
+        // before exercising the passive reader. Never redraw a real client.
+        assert_eq!(pid(c.h), _f.0.id());
+        assert_eq!(SendMessageW(c.h, CHANGE_BADGE, 0, 0), 1);
         for avatar in [true, false] {
             let obs = badge::read(
                 c.h,
@@ -1745,7 +1777,11 @@ fn unread_changes_follow_the_correct_parked_window() {
                 if app.items.iter().enumerate().all(|(i, v)| {
                     v.watch.samples.len() > previous[i]
                         && (modes[i] == 1
-                            || v.watch.samples.last().is_some_and(|s| s.0.is_some())
+                            // A monitor change requires two independent zero
+                            // readings. Wait for recognition, not just a raw
+                            // sample, with the same 500 ms failure bound.
+                            || (v.watch.samples.last().is_some_and(|s| s.0.is_some())
+                                && (modes[i] != 2 || (v.unread == 0 && v.watch.reliable())))
                             || start.elapsed() >= Duration::from_millis(500))
                 }) {
                     break;
@@ -1970,6 +2006,43 @@ fn sizing_grips_reach_the_host_without_changing_child_bounds() {
         DestroyWindow(app.h);
     }
 }
+#[test]
+fn cold_parked_weixin_uses_the_hosts_monitor_before_first_activation() {
+    unsafe {
+        let app = test_app();
+        ShowWindow(app.h, SW_SHOWNOACTIVATE);
+        let (_fixture, mut c) = spawn(96);
+        c.kind = 0;
+        let mut client = Hosted::attach(app.h, c.clone()).expect("Weixin frame");
+        let rect = RECT {
+            left: 216,
+            top: 0,
+            right: 1100,
+            bottom: 700,
+        };
+        for visible in [false, true, false] {
+            client.layout(rect, visible);
+            if !visible {
+                let parked = GetParent(client.frame);
+                assert!(host::invisible_park(parked));
+                assert_ne!(GetForegroundWindow(), parked);
+                assert_eq!(
+                    MonitorFromWindow(parked, MONITOR_DEFAULTTONULL),
+                    MonitorFromWindow(app.h, MONITOR_DEFAULTTONEAREST)
+                );
+                assert_eq!(GetDpiForWindow(parked), GetDpiForWindow(app.h));
+                assert_eq!(GetDpiForWindow(c.h), GetDpiForWindow(app.h));
+            }
+        }
+        assert!(client.restore());
+        assert!(GetParent(c.h).is_null());
+        let mut app = app;
+        app.cleanup();
+        DestroyWindow(app.h);
+        let _ = fs::remove_file(app.path);
+    }
+}
+
 #[test]
 fn mixed_dpi_frames_survive_parking_and_restore() {
     unsafe {

@@ -1588,6 +1588,13 @@ impl App {
                         cv.text("已发现的独立窗口", l, y + 315, 256, 14, fg, true);
                         if self.list.iter().any(|c| c.kind < 5) {
                             cv.btn(Bulk, "一键接入", l + 284, y + 312, 100, 32, 2)
+                        } else if self.extra.wait.is_none() && !self.extra.paths[0].is_empty() {
+                            let label = if self.blank_weixin().is_some() {
+                                "唤醒空白微信窗口"
+                            } else {
+                                "从托盘唤醒微信"
+                            };
+                            cv.btn(WakeWeixin, label, l + 236, y + 312, 148, 32, 2);
                         }
                         if self.extra.wait.is_some() {
                             cv.btn(CancelLaunch, "取消等待", l + 286, y + 51, 98, 32, 2)
