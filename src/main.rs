@@ -77,6 +77,7 @@ const DRAW_RAIL: u32 = WM_APP + 12;
 const ALIGN_CLIENT: u32 = WM_APP + 13;
 const CLIENT_NOTICE: u32 = WM_APP + 14;
 const FIRST_SAMPLE: u32 = WM_APP + 15;
+const WORK_TITLE: u32 = WM_APP + 16;
 const NOTE_FIELD: usize = 510;
 // Explorer can use SendMessage, including from inside a nested modal loop.
 // Never borrow App re-entrantly from the WndProc.
@@ -1075,6 +1076,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             });
             DefWindowProcW(h, msg, a, b)
         }
+        WM_PARENTNOTIFY if a as u16 == WM_LBUTTONDOWN as u16 => {
+            // A conversation or toolbar change may move the title controls.
+            // Do not retain or relay the actual click coordinates.
+            PostMessageW(h, WORK_TITLE, 0, 0);
+            DefWindowProcW(h, msg, a, b)
+        }
         WM_TIMER if a == motion::RESIZE_TIMER => {
             KillTimer(h, motion::RESIZE_TIMER);
             desktop::resize(h, |app| app.finish_pending_size());
@@ -1225,6 +1232,7 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
     let mut msg: MSG = zeroed();
     let mut caption = caption::Caption::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 && consume(&msg) {
+        app.route_header(&mut msg);
         if app.extra.slide.is_some()
             && msg.hwnd == h
             && matches!(
@@ -1471,6 +1479,10 @@ unsafe fn dispatch_messages(mut app: Box<App>, mut consume: impl FnMut(&MSG) -> 
                     if app.items.iter().any(|v| v.watches(a, b as HWND)) {
                         app.prune();
                     }
+                    continue;
+                }
+                WORK_TITLE => {
+                    app.refresh_work_title();
                     continue;
                 }
                 ALIGN_CLIENT => {

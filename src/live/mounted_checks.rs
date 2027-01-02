@@ -11,6 +11,7 @@ mod displays;
 mod edges;
 mod slide_checks;
 mod surfaces;
+pub(super) mod work_header;
 
 // Run the release message loop until a requested sidebar frame has actually
 // been blitted, or until our deadline. This test never calls poll_clients.
@@ -764,6 +765,8 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
     };
     let (mut hits, mut native, mut routed, mut misses) = (0usize, 0usize, 0usize, 0);
     let foreground = GetForegroundWindow() == app.h;
+    let mut routed_blanks = 0;
+    let mut routed_controls = 0;
     let mut check = |x: i32, y: i32, host: bool, hit_code: u32| {
         let on_screen = POINT {
             x: f[0] + x,
@@ -780,6 +783,32 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
         };
         let correct = if host {
             target == app.h
+        } else if real && foreground && profile == chrome::Profile::WeCom {
+            // Check against the native client's own current layout, including
+            // the optional icon and any changes to the conversation list width.
+            let mut response = 0;
+            let got_response = SendMessageTimeoutW(
+                v.c.h,
+                WM_NCHITTEST,
+                0,
+                lp,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                100,
+                &mut response,
+            ) != 0;
+            if !got_response {
+                false
+            } else if matches!(
+                response as u32,
+                HTCAPTION | HTTOP | HTLEFT | HTRIGHT | HTTOPLEFT | HTTOPRIGHT
+            ) {
+                routed_blanks += 1;
+                v.is_work_header(target)
+                    && SendMessageW(target, WM_NCHITTEST, 0, lp) == HTCAPTION as isize
+            } else {
+                routed_controls += 1;
+                target == v.c.h || !target.is_null() && IsChild(v.c.h, target) != 0
+            }
         } else {
             target == v.c.h || !target.is_null() && IsChild(v.c.h, target) != 0
         };
@@ -818,6 +847,18 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
             for x in [26, 183, 224, 365, 390] {
                 check(n(x), n(19), false, HTCLIENT);
             }
+            for (x, y) in [
+                (184, 9),
+                (26, 36),
+                (224, 34),
+                (365, 35),
+                (410, 38),
+                (478, 36),
+            ] {
+                if n(x) < width - n(110) {
+                    check(n(x), n(y), in_host(n(x), n(y)), HTCLIENT);
+                }
+            }
         }
         chrome::Profile::Ding => {
             for x in [n(27), width / 2, width - n(140)] {
@@ -839,6 +880,10 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
         );
     }
     DeleteObject(mask);
+    if profile == chrome::Profile::WeCom && real {
+        println!("wecom_draggable={routed_blanks} native_controls={routed_controls}");
+        ok &= routed_blanks > 0 && routed_controls > 0;
+    }
     ok &= hits > 0 && native > 0 && misses == 0 && (!real || foreground && routed == hits + native);
     println!("kind={} profile={profile:?} host_points={hits} native_points={native} routed={routed} checked_os={real} toolbar_and_buttons={ok}",v.c.kind);
     ok
@@ -866,6 +911,8 @@ fn pinning() {
                 (-7, -29, -63, -35),
                 (0, 0, -152, -118),
                 (18, 11, 138, 20),
+                (128, 459, 0, 0),
+                (91, 567, 0, 0),
             ] {
                 assert_eq!(pid(h), owners[i].0.id());
                 assert_ne!(
@@ -889,13 +936,14 @@ fn pinning() {
                     rect_of(h)
                 );
                 assert_eq!(rect_of(app.h), base);
+                assert!(!app.items[i].work_repaint_pending());
             }
             app.cfg["compact"] = json!(!app.on("compact"));
             app.layout(false);
             app = pump(app, 240, false);
             assert!(caption_grid(&app, false) && exact(&app, i));
             println!(
-                "kind={} corrected=4 origin_zero=true host_unchanged=true",
+                "kind={} corrected=6 origin_zero=true host_unchanged=true",
                 app.items[i].c.kind
             );
         }
@@ -988,7 +1036,12 @@ fn real_pinning() {
         init();
         let _com = notify::Apartment::enter();
         let before = standalone_clients();
-        let mut app = test_host();
+        let interactive = std::env::var_os("STRATA_FRAME_FOREGROUND").is_some();
+        let mut app = if interactive {
+            make_host_with_style(false, WS_EX_APPWINDOW)
+        } else {
+            test_host()
+        };
         let h = app.h;
         let base = rect_of(h);
         for (c, _) in &before {
@@ -998,12 +1051,22 @@ fn real_pinning() {
         }
         let mut ok = app.items.len() == before.len();
         SetTimer(h, 2, 100, None);
+        if interactive {
+            println!("ready for caption checks");
+            let started = Instant::now();
+            while GetForegroundWindow() != h && started.elapsed() < Duration::from_secs(20) {
+                app = pump(app, 100, false);
+            }
+        }
         for i in 0..app.items.len() {
             let kind = app.items[i].c.kind;
             for compact in [true, false] {
                 app.cfg["compact"] = json!(compact);
                 app.action(Action::Select(i));
                 app = pump(app, 370, false);
+                if kind == 4 {
+                    app = work_header::settled(app);
+                }
                 let grid = caption_grid(&app, true);
                 let orig = exact(&app, i);
                 // Exercise real 200% (or current system scale) sidebar
@@ -1034,6 +1097,11 @@ fn real_pinning() {
                     "kind={kind} compact={compact} hit={grid} fit={orig} header_drags={moved}/3"
                 );
                 ok &= grid && orig && moved == 3;
+                if kind == 4 {
+                    let held;
+                    (app, held) = work_header::held_moves(app);
+                    ok &= held;
+                }
             }
             let mut during = 0;
             let child = app.items[i].c.h;

@@ -206,6 +206,16 @@ impl Caption {
     pub fn active(&self) -> bool {
         self.0.is_some()
     }
+    /// Feed a known screen point to an already captured drag in a live test.
+    /// Leave the user's physical cursor alone.
+    #[cfg(all(test, feature = "live-check"))]
+    pub(crate) unsafe fn sample_move(&mut self, h: HWND, p: POINT) -> bool {
+        GetCapture() == h
+            && self
+                .0
+                .as_mut()
+                .is_some_and(|s| s.border.is_none() && s.travel.apply(h, p))
+    }
     pub unsafe fn begin(&mut self, app: &mut App, msg: &MSG) -> bool {
         let h = app.h;
         let hit = msg.wParam as u32;

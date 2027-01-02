@@ -1,6 +1,7 @@
 use super::*;
 mod resize;
 mod wechat;
+mod work;
 
 // These IDs are also the namespace of persistent account keys. Values 1 and
 // 2 are retired permanently. Never enumerate the backing table as a picker.
@@ -226,6 +227,8 @@ pub struct Hosted {
     pub unread: u32,
     pub chrome: chrome::Cache,
     wechat_mask: Option<wechat::Mask>,
+    work_header: work::Header,
+    work_repaint: bool,
     clip_layout: Option<(chrome::Title, i32)>,
     last_size: (i32, i32, u32),
     last_origin: (i32, i32),
@@ -433,6 +436,8 @@ impl Hosted {
             unread: 0,
             chrome: chrome::Cache::new(profile),
             wechat_mask: None,
+            work_header: Default::default(),
+            work_repaint: false,
             clip_layout: None,
             last_size: (0, 0, 0),
             last_origin: (0, 0),
@@ -718,6 +723,7 @@ impl Hosted {
         let active = selected && IsIconic(self.main) == 0 && IsWindowVisible(self.main) != 0;
         if !active {
             self.wechat_mask = None;
+            self.work_repaint = false;
         }
         // Keep background clients untouched during same-scale resizes.
         // A minimized main window has no useful target rectangle.
@@ -856,6 +862,12 @@ impl Hosted {
         if !probe {
             self.clip(active, width, height, dpi, None);
         }
+        if self.chrome.profile == chrome::Profile::WeCom {
+            self.work_header.invalidate();
+            if active && !simple {
+                self.work_header.prime(self.frame, self.main, width);
+            }
+        }
         #[cfg(all(test, feature = "live-check"))]
         let t2 = std::time::Instant::now();
         let deferred = simple && supported(self.c.kind) && {
@@ -877,7 +889,7 @@ impl Hosted {
                 };
             SetWindowPos(
                 self.c.h,
-                HWND_TOP,
+                self.work_header.insert_after(),
                 0,
                 0,
                 (area.right).max(1),
@@ -1089,6 +1101,16 @@ impl Hosted {
         let dh = (client.bottom - client.top) - (frame.bottom - frame.top);
         let resize = dw.unsigned_abs() > 1 || dh.unsigned_abs() > 1;
         if !displaced && !resize {
+            // A client-side move can leave copies of the old surface behind.
+            // Repaint once, after the asynchronous alignment has completed.
+            if std::mem::take(&mut self.work_repaint) && self.shown {
+                RedrawWindow(
+                    self.frame,
+                    null(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
+                );
+            }
             if let Some(info) = snapshot {
                 let (width, height, dpi) = self.last_size;
                 let measured = wechat::insets(frame, &info, dpi);
@@ -1127,14 +1149,18 @@ impl Hosted {
         let previous = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(self.frame));
         let mut r: RECT = zeroed();
         if GetClientRect(self.frame, &mut r) != 0 && r.right > 0 && r.bottom > 0 {
+            let repair = displaced && self.shown && self.c.kind == 4;
             let flags = SWP_NOACTIVATE
                 | SWP_NOZORDER
                 | SWP_NOOWNERZORDER
                 | SWP_ASYNCWINDOWPOS
                 | SWP_DEFERERASE
+                | if repair { SWP_NOCOPYBITS } else { 0 }
                 | if resize { 0 } else { SWP_NOSIZE };
             self.last_fit = Some(std::time::Instant::now());
-            SetWindowPos(h, null_mut(), 0, 0, r.right, r.bottom, flags);
+            if SetWindowPos(h, null_mut(), 0, 0, r.right, r.bottom, flags) != 0 && repair {
+                self.work_repaint = true;
+            }
         }
         if !previous.is_null() {
             SetThreadDpiAwarenessContext(previous);
@@ -1350,6 +1376,7 @@ impl Hosted {
                 ShowWindowAsync(ghost, SW_SHOWNOACTIVATE);
             }
         }
+        self.work_header.close();
         DestroyWindow(self.frame);
         if !self.park.is_null() {
             DestroyWindow(self.park);
@@ -1537,6 +1564,9 @@ impl Hosted {
         }
         if IsIconic(self.c.h) != 0 {
             return IsHungAppWindow(self.c.h) == 0;
+        }
+        if self.chrome.profile == chrome::Profile::WeCom && self.reflow.is_none() {
+            self.work_header.service(self.frame, &self.c, self.main);
         }
         if GetForegroundWindow() == self.main {
             let mut rr: RECT = zeroed();

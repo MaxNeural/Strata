@@ -1,6 +1,150 @@
 //! Local diagnostics. Never read editor contents, send user input or capture chats.
 use super::*;
 
+#[test]
+#[ignore = "read-only, drag the running Strata from a WeCom title blank"]
+fn work_drag() {
+    unsafe {
+        init();
+        let h = FindWindowW(w(CLASS).as_ptr(), null());
+        assert!(!h.is_null(), "start Strata");
+        let mut list = (pid(h), Vec::<(usize, HWND)>::new());
+        EnumWindows(Some(collect_hosted), &mut list as *mut _ as _);
+        let &(_, client) = list
+            .1
+            .iter()
+            .find(|&&(k, c)| k == 4 && GetAncestor(c, GA_ROOT) == h)
+            .expect("select WeCom");
+        let frame = GetParent(client);
+        let tid = GetWindowThreadProcessId(h, null_mut());
+        let initial = rect_of(h);
+        let mut last = initial;
+        let mut changes = 0;
+        let mut held = 0;
+        let mut worst = 0;
+        let mut max_drop = 0;
+        let mut samples = 0;
+        let limit = std::env::var("STRATA_CHECK_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(35)
+            .clamp(5, 90);
+        let start = Instant::now();
+        let mut moved = start;
+        println!(
+            "ready foreground={} origin={:?} dpi={}",
+            GetForegroundWindow() == h,
+            initial,
+            GetDpiForWindow(h)
+        );
+        while start.elapsed() < Duration::from_secs(limit) {
+            if pid(h) != list.0 || GetParent(client) != frame || GetParent(frame) != h {
+                break;
+            }
+            let mut gui: GUITHREADINFO = zeroed();
+            gui.cbSize = size_of::<GUITHREADINFO>() as _;
+            let capture = GetGUIThreadInfo(tid, &mut gui) != 0 && gui.hwndCapture == h;
+            // Discard a sample spanning a host move instead of comparing
+            // rectangles that belong to different display frames.
+            let a = rect_of(h);
+            let f = rect_of(frame);
+            let c = rect_of(client);
+            if a == rect_of(h) && f == rect_of(frame) && IsIconic(h) == 0 {
+                samples += 1;
+                held += usize::from(capture);
+                for n in 0..4 {
+                    worst = worst.max((f[n] - c[n]).abs());
+                }
+                if a != last {
+                    moved = Instant::now();
+                    changes += 1;
+                    last = a;
+                    max_drop =
+                        max_drop.max((a[0] - initial[0]).abs().max((a[1] - initial[1]).abs()));
+                }
+                if !capture && changes > 0 && moved.elapsed() > Duration::from_millis(1200) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        println!("positions={changes} max_travel_px={max_drop} samples={samples} captured_samples={held} worst_offset_px={worst} final={last:?}");
+        assert!(
+            changes > 0
+                && held > 0
+                && max_drop > 4
+                && worst == 0
+                && rect_of(frame) == rect_of(client)
+                && GetParent(frame) == h
+        );
+    }
+}
+
+#[test]
+#[ignore = "read-only hit testing on the top of the attached WeCom window"]
+fn work_header_hits() {
+    unsafe {
+        init();
+        let main = FindWindowW(w(CLASS).as_ptr(), null());
+        assert!(!main.is_null());
+        let mut list = (pid(main), Vec::<(usize, HWND)>::new());
+        EnumWindows(Some(collect_hosted), &mut list as *mut _ as _);
+        let &(_, client) = list
+            .1
+            .iter()
+            .find(|&&(k, h)| k == 4 && GetAncestor(h, GA_ROOT) == main)
+            .or_else(|| list.1.iter().find(|&&(k, _)| k == 4))
+            .expect("attach WeCom");
+        let active = GetAncestor(client, GA_ROOT) == main;
+        let [l, t, r, _] = rect_of(client);
+        let d = GetDpiForWindow(main) as i32;
+        let mut offset = POINT { x: 0, y: 0 };
+        ClientToScreen(main, &mut offset);
+        let width = (r - l) * 96 / d;
+        println!(
+            "profile={} width={width} dpi={d} side={} active={active}",
+            detect::class(client),
+            l - offset.x
+        );
+        let mut ranges = Vec::new();
+        for y in [
+            3, 5, 9, 14, 16, 17, 18, 21, 23, 24, 25, 26, 30, 37, 46, 48, 49, 50, 51, 52, 58,
+        ] {
+            ranges.clear();
+            for x in (1..width).step_by(4) {
+                let p = POINT {
+                    x: l + x * d / 96,
+                    y: t + y * d / 96,
+                };
+                let lp = ((p.y as u16 as isize) << 16) | (p.x as u16 as isize);
+                let mut hit = 0;
+                if SendMessageTimeoutW(
+                    client,
+                    WM_NCHITTEST,
+                    0,
+                    lp,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    60,
+                    &mut hit,
+                ) == 0
+                {
+                    println!("native unavailable at {x},{y}");
+                    return;
+                }
+                let host = if active {
+                    SendMessageW(main, WM_NCHITTEST, 0, lp)
+                } else {
+                    -1
+                };
+                if ranges.last().is_none_or(|&(_, a, b)| (a, b) != (hit, host)) {
+                    ranges.push((x, hit, host));
+                }
+            }
+            println!("row={y} (start,native,host)={ranges:?}");
+        }
+    }
+}
+
 unsafe extern "system" fn overlays(hwnd: HWND, ctx: LPARAM) -> BOOL {
     let (main, clients) = &*(ctx as *const (HWND, Vec<(usize, HWND)>));
     if let Some(&(kind, target)) = clients.iter().find(|(_, w)| pid(*w) == pid(hwnd)) {

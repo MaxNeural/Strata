@@ -135,6 +135,7 @@ fn survey() {
 fn motion() {
     unsafe {
         init();
+        let header = std::env::var("STRATA_SUSTAINED").as_deref() == Ok("wecom");
         let _com = notify::Apartment::enter();
         let mut app = make_host(true);
         let mut owned = Vec::new();
@@ -151,6 +152,9 @@ fn motion() {
                     let (proc, mut c) = tests::spawn(201 + i);
                     assert_eq!(pid(c.h), proc.0.id());
                     c.kind = k;
+                    if header && k == 4 {
+                        mounted_checks::work_header::configure_fixture(c.h);
+                    }
                     app.choose(c);
                     assert_eq!(app.items.len(), i + 1);
                     owned.push(proc);
@@ -162,9 +166,15 @@ fn motion() {
             settle(&mut app, 140);
             app.paint();
             if mode == "selected" && std::env::var_os("STRATA_SUSTAINED").is_some() {
+                if header {
+                    mounted_checks::work_header::verify_offscreen(&mut app, "before");
+                }
                 let (after, ok) = sustained(app, "fixture");
                 app = after;
                 assert!(ok);
+                if header {
+                    mounted_checks::work_header::verify_offscreen(&mut app, "after");
+                }
             }
             for moving in [true, false] {
                 let mut layout = vec![];

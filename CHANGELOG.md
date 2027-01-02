@@ -2,6 +2,14 @@
 
 [使用说明](./docs/USAGE.md) · [查看发行版](https://github.com/MaxNeural/Strata/releases)
 
+## 0.5.5 修复企微拖动时的灰块与重影
+
+[下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.5) · [与 0.5.4 比较](https://github.com/MaxNeural/Strata/compare/v0.5.4...v0.5.5)
+
+- 根据企微返回的窗口区域区分标题空白与按钮。拖动空白处移动整个 Strata，搜索框、头像、加号和下载按钮仍由企微处理。
+- 保留贴顶工具栏。调整窗口大小或切换会话后，重新核对可拖动范围。如果企微自行移位，对齐后刷新原位置的残影。
+- 新增按住鼠标期间的对齐测试，以及独立模拟客户端的按钮点击和持续缩放检查。
+
 ## 0.5.4 企微和钉钉工具栏贴顶
 
 [下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.4) · [与 0.5.3 比较](https://github.com/MaxNeural/Strata/compare/v0.5.3...v0.5.4)

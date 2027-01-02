@@ -46,9 +46,19 @@
 | `.\build.ps1 -ClientCheck 'mounted_checks::edges::mounted_edges'` | 观察已接入窗口的边缘与裁剪范围，测试时保持目标窗口可见 |
 | `.\build.ps1 -ClientCheck 'mounted_checks::ding_portrait'` | 检查钉钉头像识别范围，避免混淆个人头像与企业图标 |
 
+### 企微顶部拖动
+
+| 命令 | 检查范围 |
+| --- | --- |
+| `.\build.ps1 -ClientCheck 'mounted_checks::work_header::controls'` | 独立模拟客户端。核对空白和控件的位置，按住期间记录偏移。需要测试窗在前台 |
+| `.\build.ps1 -ClientCheck 'frame_checks::work_header_hits'` | 只读检查已接入企微的顶部区域 |
+| `.\build.ps1 -ClientCheck 'frame_checks::work_drag'` | 先选中已接入的真实企微，再于 35 秒内从搜索框上方拖动整个窗口。只读比较外框、容器和企微的位置 |
+
+在 PowerShell 中设置 `$env:STRATA_SUSTAINED='wecom'` 后运行 `.\build.ps1 -ClientCheck motion`，可在离屏模拟窗口连续移动和缩放前后检查相同的 10 个坐标。结束后用 `Remove-Item Env:STRATA_SUSTAINED` 清除本次设置。
+
 ## 验证本地升级
 
-在两个新目录里分别解压上一版 0.5.3 和本次 0.5.4 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
+在两个新目录里分别解压上一版 0.5.4 和本次 0.5.5 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
 
 ```powershell
 $env:STRATA_PREVIOUS_EXE = (Resolve-Path -LiteralPath '.\dist\old\Strata.exe').Path

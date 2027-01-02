@@ -41,7 +41,7 @@ Strata 把已经登录的聊天主窗口放进同一个桌面窗口。登录、�
 
 ### 顶部工具栏
 
-企微和钉钉的原生工具栏贴顶显示，右上角按钮控制整个 Strata。在企微里，优先拖动会话标题上方的空白。搜索框附近出现重影时，先松手，再从左栏的「我的账号」起拖。钉钉可拖动个人状态和搜索历史之间的空白。窗口较窄时，直接拖动左侧「我的账号」。
+企微和钉钉的原生工具栏贴顶显示，右上角按钮控制整个 Strata。在企微里，可以按住搜索框上方、左上侧或加号上方的空白拖动。搜索框、加号、下载按钮和头像仍然可以点击。钉钉可拖动个人状态和搜索历史之间的空白。窗口较窄时，直接拖动左侧「我的账号」。
 
 ## 跨屏移动
 
@@ -83,12 +83,12 @@ Strata 默认跟随 Windows 应用模式。升级后仍会沿用手动选过的�
 
 ## 升级与回退
 
-### 从旧版升级到 0.5.4
+### 从旧版升级到 0.5.5
 
-1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.4 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.4) 下载 `Strata-0.5.4-win64.zip`，**先解压到另一个文件夹**。
+1. 备份原来的 `Strata.exe` 和本地设置。从 [v0.5.5 发行页](https://github.com/MaxNeural/Strata/releases/tag/v0.5.5) 下载 `Strata-0.5.5-win64.zip`，**先解压到另一个文件夹**。
 2. 在正在运行的旧版中打开「设置 → 关于 → 本地升级」，选择刚解压出的 `Strata.exe`。旁边要保留配套的 `Strata.exe.sha256`。
 3. 核对来源、目标版本和校验值，确认升级。Strata 会先弹出已接入的窗口，再替换程序、重启并尝试接回原来的窗口。聊天客户端请保持登录。
-4. 打开「设置 → 关于」，确认显示 **Strata v0.5.4**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
+4. 打开「设置 → 关于」，确认显示 **Strata v0.5.5**。如果漏接某个账号，把它的主窗口打开后，在「窗口管理」里刷新并接入。
 
 ### 手动替换或回退
 
@@ -97,10 +97,10 @@ Strata 默认跟随 Windows 应用模式。升级后仍会沿用手动选过的�
 <details>
 <summary>如何核对下载文件</summary>
 
-在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.4/Strata-0.5.4-win64.zip.sha256)中开头的 64 位摘要对照。
+在下载目录打开 PowerShell，运行以下命令，将输出与[同名 ZIP 的校验文件](https://github.com/MaxNeural/Strata/releases/download/v0.5.5/Strata-0.5.5-win64.zip.sha256)中开头的 64 位摘要对照。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Strata-0.5.4-win64.zip
+Get-FileHash -Algorithm SHA256 .\Strata-0.5.5-win64.zip
 ```
 
 ZIP 旁边的 `.zip.sha256` 用于核对下载，包内的 `Strata.exe.sha256` 用于程序内升级，两份摘要对应不同文件。只接受来自可信发布页的文件。这个发行包没有配置在线更新服务。

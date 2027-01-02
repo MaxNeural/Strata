@@ -112,6 +112,48 @@ fn draw_work_rail(mode: isize, kind: usize, fill: impl Fn(i32, i32, i32, i32, u3
 pub(crate) const CHANGE_BADGE: u32 = WM_APP + 107;
 pub(crate) const FOCUS_EDITOR: u32 = WM_APP + 108;
 unsafe extern "system" fn paint_badge(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    if matches!(m, WM_NCHITTEST | WM_LBUTTONDOWN | WM_NCLBUTTONDOWN)
+        && !GetPropW(h, windows_sys::core::w!("Strata.Fixture.WorkHeader")).is_null()
+    {
+        if m == WM_NCHITTEST {
+            let mut pt = POINT {
+                x: b as i16 as i32,
+                y: (b >> 16) as i16 as i32,
+            };
+            ScreenToClient(h, &mut pt);
+            let dpi = GetDpiForWindow(h) as i32;
+            let (x, y) = (pt.x * 96 / dpi, pt.y * 96 / dpi);
+            return if (y < 25 && !(y < 17 && (176..192).contains(&x)))
+                || ((25..50).contains(&y) && (470..640).contains(&x))
+            {
+                HTCAPTION as _
+            } else {
+                HTCLIENT as _
+            };
+        }
+        let name = if m == WM_LBUTTONDOWN {
+            let dpi = GetDpiForWindow(h) as i32;
+            let (x, y) = (
+                b as i16 as i32 * 96 / dpi,
+                (b >> 16) as i16 as i32 * 96 / dpi,
+            );
+            let flag = match (x, y) {
+                (174..=337, 25..=55) => 1,
+                (346..=377, 25..=55) => 2,
+                (176..=191, 4..=16) => 4,
+                (13..=48, 25..=49) => 8,
+                (174..=337, 86..=116) => 16,
+                _ => 32,
+            };
+            let seen = windows_sys::core::w!("Strata.Fixture.Seen");
+            SetPropW(h, seen, (GetPropW(h, seen) as usize | flag) as _);
+            InvalidateRect(h, null(), 0);
+            windows_sys::core::w!("Strata.Fixture.Clicks")
+        } else {
+            windows_sys::core::w!("Strata.Fixture.Drags")
+        };
+        SetPropW(h, name, (GetPropW(h, name) as usize + 1) as _);
+    }
     if m == WM_WINDOWPOSCHANGING && b != 0 && (*(b as *const WINDOWPOS)).flags & SWP_NOSIZE == 0 {
         let delay = RemovePropW(h, windows_sys::core::w!("Strata.Fixture.SlowResize")) as usize;
         if delay != 0 {
@@ -249,6 +291,17 @@ unsafe extern "system" fn paint_badge(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> 
         }
         if matches!(kind, 3 | 4) {
             draw_work_rail(mode, kind, square);
+            if !GetPropW(h, windows_sys::core::w!("Strata.Fixture.WorkHeader")).is_null() {
+                square(0, 0, 640, 25, 0x99e8cd);
+                let seen = GetPropW(h, windows_sys::core::w!("Strata.Fixture.Seen")) as usize;
+                let color = |flag: usize| if seen & flag != 0 { 0x2d8839 } else { 0xe78838 };
+                square(176, 4, 16, 13, color(4));
+                square(470, 25, 170, 25, 0x99e8cd);
+                square(174, 25, 164, 31, color(1));
+                square(346, 25, 32, 31, color(2));
+                square(13, 25, 36, 25, color(8));
+                square(174, 86, 164, 31, color(16));
+            }
             if m == WM_PAINT {
                 EndPaint(h, &ps);
             }

@@ -1,4 +1,4 @@
-Strata 0.5.4 | Third-party notices
+Strata 0.5.5 | Third-party notices
 =================================
 
 This file lists the Cargo dependencies selected for the Windows x64 GNU
