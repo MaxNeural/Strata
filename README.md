@@ -1,8 +1,8 @@
 ![Strata · 在一个窗口里切换微信、企业微信和钉钉](./previews/strata-overview.svg)
 
 <p align="center">
-  <strong><a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip">下载 Strata v0.5.3 · Windows 11 x64</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip.sha256">SHA-256</a>
+  <strong><a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.4/Strata-0.5.4-win64.zip">下载 Strata v0.5.4 · Windows 11 x64</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/MaxNeural/Strata/releases/download/v0.5.4/Strata-0.5.4-win64.zip.sha256">SHA-256</a>
   &nbsp; · &nbsp; <a href="./docs/USAGE.md#升级与回退">从旧版升级</a>
   &nbsp; · &nbsp; <a href="./docs/PREVIEW.md">界面预览</a>
 </p>
@@ -11,15 +11,15 @@
 
 登录、聊天和收发文件都在原生客户端完成。需要把其中一个窗口单独放在副屏时，右键账号，选择「弹出窗口」。
 
-## v0.5.3 微信边框、系统主题与钉钉头像
+## v0.5.4 企微和钉钉工具栏贴顶
 
-微信接入后，Strata 会按实际边缘调整裁剪，减少左侧白条和右下角重复边线。颜色模式选「跟随系统」后，Strata 会随 Windows 应用模式切换。
+企微和钉钉接入后，原生工具栏直接贴到窗口顶部。搜索框和常用按钮保留原来的操作方式，聊天区多出 20 个逻辑像素的高度。
 
-[发行说明](https://github.com/MaxNeural/Strata/releases/tag/v0.5.3) · [版本记录](./CHANGELOG.md) · [测试与局限](./docs/PERFORMANCE.md) · [使用说明](./docs/USAGE.md)
+[发行说明](https://github.com/MaxNeural/Strata/releases/tag/v0.5.4) · [版本记录](./CHANGELOG.md) · [测试与局限](./docs/PERFORMANCE.md) · [使用说明](./docs/USAGE.md)
 
 ## 第一次使用
 
-1. **下载并解压** [Strata-0.5.3-win64.zip](https://github.com/MaxNeural/Strata/releases/download/v0.5.3/Strata-0.5.3-win64.zip) 到固定文件夹。双击 `Strata.exe` 即可运行。发行页的 `Source code` 供自行编译使用。
+1. **下载并解压** [Strata-0.5.4-win64.zip](https://github.com/MaxNeural/Strata/releases/download/v0.5.4/Strata-0.5.4-win64.zip) 到固定文件夹。双击 `Strata.exe` 即可运行。发行页的 `Source code` 供自行编译使用。
 2. **打开聊天主窗口**。登录已安装的微信、企业微信或钉钉。Strata 默认由你选择接入哪些窗口，登录页、会议和文档会保持独立。
 3. **点「一键接入」** 收纳已找到的主窗口。只想接入一部分，点「选择账号」。以后也可以点左侧「添加账号」继续接入。
 
@@ -34,6 +34,7 @@
 | 查看或暂停未读提醒 | 将鼠标停在托盘图标上，按账号查看数字或红点。点「暂不处理」停止本轮闪烁，保留未读。 |
 | 给聊天区多留点空间 | 点击侧栏顶部的收展按钮。可在设置里切换浅色、深色或跟随系统，聊天软件保留自己的主题。 |
 | 在两块屏幕间移动 | 按住「我的账号」附近的空白拖到目标屏幕，松手后侧栏和聊天区按新比例重新对齐。 |
+| 移动整扇窗口 | 从左侧「我的账号」起拖。企微和钉钉的原生工具栏贴顶显示。 |
 | 把所有窗口还原 | 右键 Strata 托盘图标 → 退出并恢复所有窗口。聊天客户端继续运行。 |
 
 <p align="center">

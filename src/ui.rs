@@ -1346,16 +1346,17 @@ impl App {
         } else {
             width
         };
-        let cap_height = chrome::BUTTON_HEIGHT;
+        let cap_height = self.caption_profile().button_height();
         for (i, act) in [Min, Max, Close].iter().enumerate() {
-            let x = caption_width - 108 + i as i32 * 36;
+            let from_right = chrome::BUTTONS - i as i32 * chrome::BUTTON_WIDTH;
+            let x = caption_width - from_right;
             let over = self.hover == Some(*act);
             let is_dark = (title_bg >> 8 & 255) < 128;
             if over {
                 cv.panel(
                     x,
                     0,
-                    36,
+                    chrome::BUTTON_WIDTH,
                     cap_height - 1,
                     5,
                     if *act == Close {
@@ -1381,8 +1382,25 @@ impl App {
                 Max => &[&[(-5, -5), (-5, 5), (5, 5), (5, -5), (-5, -5)]],
                 _ => &[&[(-5, -5), (5, 5)], &[(-5, 5), (5, -5)]],
             };
-            shapes::stroke(cv.dc, (x + 18, cap_height / 2), d, col, 1.15, path);
-            cv.hit(*act, width - 108 + i as i32 * 36, 0, 36, cap_height);
+            shapes::stroke(
+                cv.dc,
+                (x + chrome::BUTTON_WIDTH / 2, cap_height / 2),
+                d,
+                col,
+                1.15,
+                path,
+            );
+            // Anchor hit boxes to the physical right edge, including the
+            // fractional pixel lost when converting the window width to DIPs.
+            cv.hits.push((
+                RECT {
+                    left: r.right - from_right * d / 96,
+                    right: r.right - (from_right - chrome::BUTTON_WIDTH) * d / 96,
+                    top: 0,
+                    bottom: cap_height * d / 96,
+                },
+                *act,
+            ));
         }
         cv.dc = dc;
         if self.items.is_empty() && self.page == 0 {
@@ -2016,6 +2034,9 @@ impl App {
                     .slide_welcome(target, sw * d / 96, r.right, r.bottom, d);
             }
             let ok = BitBlt(target, 0, 0, slide.band_width, r.bottom, dc, 0, 0, SRCCOPY) != 0;
+            if let Some(top) = self.work_top(r.right - sw * d / 96, d) {
+                top.paint(target, sw * d / 96, r.right - sw * d / 96, Some(frame_bg));
+            }
             ReleaseDC(self.h, target);
             if !ok {
                 self.layout(false);
@@ -2030,8 +2051,15 @@ impl App {
             }
             return;
         }
-        self.draw_surface(dc);
+        // Cache only the plain caption. Stretching a painted WeCom list
+        // segment would spread its colour into the chat area during resize.
         self.remember_surface(dc, r.right, r.bottom, d, frame_bg);
+        if self.page == 0 || !self.extra.surface.sheet.is_null() {
+            if let Some(top) = self.work_top(r.right - sw * d / 96, d) {
+                top.paint(dc, sw * d / 96, r.right - sw * d / 96, None);
+            }
+        }
+        self.draw_surface(dc);
         BitBlt(target, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old);
         #[cfg(test)]

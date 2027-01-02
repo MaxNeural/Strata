@@ -718,7 +718,7 @@ unsafe fn exact(app: &App, idx: usize) -> bool {
     let d = app.dpi();
     f == [
         pt.x + app.side() * d / 96,
-        pt.y + chrome::frame_top(v.c.kind, d),
+        pt.y + v.chrome.profile.frame_top(d),
         pt.x + r.right,
         pt.y + r.bottom,
     ]
@@ -753,41 +753,95 @@ unsafe fn caption_grid(app: &App, real: bool) -> bool {
             [bounds.left, bounds.top, bounds.right, bounds.bottom]
         );
     }
-    let (mut hits, mut routed) = (0usize, 0usize);
-    let rows = if v.c.kind == 0 { 32 } else { 28 };
-    let xs = f[0] + 12 * d / 96..f[2] - 110 * d / 96;
-    for x in xs.step_by(47) {
-        for y in [7, 11, 16, 21, 24, rows - 2] {
-            let sy = pt.y + y * d / 96;
-            let lparam = ((sy as u16 as isize) << 16) | (x as u16 as isize);
-            let hit = SendMessageW(app.h, WM_NCHITTEST, 0, lparam);
-            let exposed = sy < f[1] || PtInRegion(mask, x - f[0], sy - f[1]) == 0;
-            ok &= exposed && hit == HTCAPTION as isize;
-            hits += 1;
-            if real && GetForegroundWindow() == app.h {
-                routed += usize::from(WindowFromPoint(POINT { x, y: sy }) == app.h);
+    let profile = v.chrome.profile;
+    let title = chrome::Title::window(app.h, profile, width, d);
+    let holes = title.holes();
+    let in_host = |x: i32, y: i32| {
+        y < f[1] - pt.y
+            || holes.iter().any(|&[l, t, r, b]| {
+                x >= l && x < r && (pt.y + y - f[1]) >= t && (pt.y + y - f[1]) < b
+            })
+    };
+    let (mut hits, mut native, mut routed, mut misses) = (0usize, 0usize, 0usize, 0);
+    let foreground = GetForegroundWindow() == app.h;
+    let mut check = |x: i32, y: i32, host: bool, hit_code: u32| {
+        let on_screen = POINT {
+            x: f[0] + x,
+            y: pt.y + y,
+        };
+        let lp = ((on_screen.y as u16 as isize) << 16) | (on_screen.x as u16 as isize);
+        let hit = SendMessageW(app.h, WM_NCHITTEST, 0, lp);
+        let yy = on_screen.y - f[1];
+        let exposed = yy < 0 || PtInRegion(mask, x, yy) == 0;
+        let target = if real && foreground {
+            WindowFromPoint(on_screen)
+        } else {
+            null_mut()
+        };
+        let correct = if host {
+            target == app.h
+        } else {
+            target == v.c.h || !target.is_null() && IsChild(v.c.h, target) != 0
+        };
+        if real && foreground && correct {
+            routed += 1
+        }
+        if host {
+            hits += 1
+        } else {
+            native += 1
+        }
+        if exposed != host || hit != hit_code as isize || real && foreground && !correct {
+            if misses < 4 {
+                println!("caption_miss {profile:?} ({x},{y}) expected_host={host} exposed={exposed} expected_hit={hit_code} actual_hit={hit} real={real} os_correct={correct}");
             }
+            misses += 1
+        }
+    };
+    let px = |n| n * d / 96;
+    for x in (px(18)..width - px(110)).step_by(47) {
+        for dip in [8, 12, 16, 20, 24, 26] {
+            let y = px(dip);
+            let hit = if title.draggable(x, y) {
+                HTCAPTION
+            } else {
+                HTCLIENT
+            };
+            check(x, y, in_host(x, y), hit);
         }
     }
-    // Controls in the native toolbar and content must stay reachable.
-    ok &= PtInRegion(
-        mask,
-        (f[2] - f[0]) / 2,
-        if v.c.kind == 0 {
-            45 * d / 96
-        } else {
-            17 * d / 96
-        },
-    ) != 0;
+    // Standalone expectations, independent of the rectangles generated above.
+    let scale = GetDpiForWindow(app.h) as i32;
+    let n = |dip| dip * scale / 96;
+    match profile {
+        chrome::Profile::WeCom => {
+            for x in [26, 183, 224, 365, 390] {
+                check(n(x), n(19), false, HTCLIENT);
+            }
+        }
+        chrome::Profile::Ding => {
+            for x in [n(27), width / 2, width - n(140)] {
+                check(x, n(20), false, HTCLIENT);
+            }
+        }
+        _ => check(width / 2, px(45), false, HTCLIENT),
+    }
+    if profile.fused() && IsZoomed(app.h) == 0 {
+        check(px(40), 1, true, HTTOP);
+        check(width / 2, 1, true, HTTOP);
+    }
     for pos in [18, 54, 90] {
-        let x = f[2] - pos * d / 96;
-        let y = pt.y + 14 * d / 96;
-        let lp = ((y as u16 as isize) << 16) | (x as u16 as isize);
-        ok &= SendMessageW(app.h, WM_NCHITTEST, 0, lp) == HTCLIENT as isize;
+        check(
+            width - px(pos),
+            px(profile.button_height() / 2),
+            true,
+            HTCLIENT,
+        );
     }
     DeleteObject(mask);
-    println!("kind={} host_points={hits} top_to_host={routed} checked_os={real} toolbar_and_buttons={ok}",v.c.kind);
-    ok && hits > 0 && (!real || routed == hits)
+    ok &= hits > 0 && native > 0 && misses == 0 && (!real || foreground && routed == hits + native);
+    println!("kind={} profile={profile:?} host_points={hits} native_points={native} routed={routed} checked_os={real} toolbar_and_buttons={ok}",v.c.kind);
+    ok
 }
 
 #[test]
@@ -860,8 +914,18 @@ unsafe fn drag(mut app: Box<App>, fraction: i32, dx: i32, dy: i32) -> (Box<App>,
     let r = rect_of(h);
     let d = app.dpi();
     let x0 = r[0] + app.side() * d / 96;
+    let profile = app.caption_profile();
+    let title = chrome::Title::window(h, profile, r[2] - x0, d);
+    let [l, _, right, _] = title.holes()[2];
+    let x = if fraction == 4 || (profile.fused() && right <= l) {
+        r[0] + 32 * d / 96
+    } else if profile.fused() {
+        x0 + l + (right - l) * fraction / 100
+    } else {
+        x0 + (r[2] - x0 - 110 * d / 96) * fraction / 100
+    };
     let p = POINT {
-        x: x0 + (r[2] - x0 - 110 * d / 96) * fraction / 100,
+        x,
         y: r[1] + 17 * d / 96,
     };
     if GetForegroundWindow() != h

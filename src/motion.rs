@@ -87,6 +87,7 @@ pub(super) struct Parts {
     side: i32,
     bg: u32,
     key: Option<(usize, u32, u64)>,
+    work_top: Option<chrome::WorkTop>,
 }
 #[derive(Default)]
 pub struct Motion {
@@ -274,11 +275,23 @@ impl Motion {
                     let saved = SaveDC(inc.dc);
                     assert_ne!(saved, 0);
                     assert!(IntersectClipRect(inc.dc, r.left, r.top, r.right, r.bottom) > 0);
-                    assert!(p.present(inc.dc, w - p.side, h));
+                    assert!(p.present_damage(inc.dc, w - p.side, h, r));
                     assert_ne!(RestoreDC(inc.dc, saved), 0);
                 }
             } else {
                 assert!(p.present(inc.dc, w - p.side, h));
+            }
+            // Reproduce partial offscreen travel. Clear each exposed stripe
+            // before restoring it so an overlooked blit cannot pass by luck.
+            for (left, cols) in [(49, 3), (w - 53, 5), (w - 2, 2)] {
+                let damage = RECT {
+                    left,
+                    right: left + cols,
+                    top: 0,
+                    bottom: h,
+                };
+                assert_ne!(PatBlt(inc.dc, left, 0, cols, h, BLACKNESS), 0);
+                assert!(p.present_damage(inc.dc, w - p.side, h, damage));
             }
             prev = Some(curr);
             GdiFlush();
@@ -388,6 +401,7 @@ impl App {
             side,
             bg: 0,
             key,
+            work_top: None,
         })
     }
     pub(super) unsafe fn retained_rail(&self, r: RECT, d: i32) -> Option<HDC> {
@@ -400,6 +414,7 @@ impl App {
     }
     pub(super) unsafe fn present_split(&mut self, mut parts: Parts, dst: HDC, bg: u32) -> bool {
         parts.bg = bg;
+        parts.work_top = self.work_top(parts.width, parts.dpi);
         let ok = parts.present(dst, parts.width, parts.height);
         if ok {
             self.extra.motion.parts = Some(parts);
@@ -445,6 +460,7 @@ impl App {
                 side: s,
                 bg,
                 key,
+                work_top: self.work_top(width, d),
             })
         })();
     }
@@ -519,13 +535,13 @@ impl App {
         let d = self.dpi();
         rect.left = self.side() * d / 96;
         if let Some(client) = self.items.get_mut(self.selected) {
-            rect.top = chrome::frame_top(client.c.kind, d);
+            rect.top = client.chrome.profile.frame_top(d);
             client.live_size(rect);
         }
         rect.top = 0;
         InvalidateRect(self.h, &rect, 0);
     }
-    pub unsafe fn paint_motion(&self, dc: HDC) -> bool {
+    pub unsafe fn paint_motion(&self, dc: HDC, damage: RECT) -> bool {
         if !self.extra.motion.active || self.page != 0 || dc.is_null() {
             return false;
         }
@@ -556,7 +572,7 @@ impl App {
             return false;
         }
         if !scaled {
-            return p.present(dc, w, h);
+            return p.present_damage(dc, w, h, damage);
         }
         let saved = SaveDC(dc);
         if saved == 0 {
@@ -571,6 +587,61 @@ impl App {
     }
 }
 impl Parts {
+    // While translating across a screen edge, Windows frequently exposes just
+    // 2–6 columns. Avoid stretching both full bands and touching the other
+    // native window's drawing surface for that narrow repaint.
+    unsafe fn present_damage(&self, dc: HDC, w: i32, h: i32, area: RECT) -> bool {
+        let x = area.left;
+        let width = area.right - x;
+        let height = area.bottom - area.top;
+        if width <= 0 || height <= 0 {
+            return true;
+        }
+        if area.right <= self.side && h == self.height {
+            return BitBlt(
+                dc,
+                x,
+                area.top,
+                width,
+                height,
+                self.left.dc,
+                x,
+                area.top,
+                SRCCOPY,
+            ) != 0;
+        }
+        let end = self.side + w;
+        if self.welcome.is_none() && x >= end - chrome::BUTTONS * self.dpi / 96 && area.right <= end
+        {
+            let top = 54 * self.dpi / 96;
+            let bottom = 18 * self.dpi / 96;
+            let (a, b, base, source) = match &self.edges {
+                Edges::Full(a, b) => (a, b, 0, self.width),
+                Edges::Packed { strip, width } => (strip, strip, top, *width),
+            };
+            let src_x = source - (end - x);
+            let mut ok = true;
+            if area.top < top {
+                ok &= BitBlt(dc, x, 0, width, top, a.dc, src_x, 0, SRCCOPY) != 0;
+            }
+            if area.bottom > h - bottom {
+                ok &= BitBlt(dc, x, h - bottom, width, bottom, b.dc, src_x, base, SRCCOPY) != 0;
+            }
+            let body = RECT {
+                left: x,
+                right: area.right,
+                top: area.top.max(top),
+                bottom: area.bottom.min(h - bottom),
+            };
+            if body.top < body.bottom {
+                let old = SetDCBrushColor(dc, self.bg.swap_bytes() >> 8);
+                ok &= FillRect(dc, &body, GetStockObject(DC_BRUSH) as _) != 0;
+                SetDCBrushColor(dc, old);
+            }
+            return ok;
+        }
+        self.present(dc, w, h)
+    }
     unsafe fn present(&self, dc: HDC, w: i32, h: i32) -> bool {
         let p = self;
         let px = |v: i32| v * p.dpi / 96;
@@ -650,6 +721,9 @@ impl Parts {
                 src_y,
                 SRCCOPY,
             ) != 0;
+        }
+        if let Some(top) = p.work_top {
+            top.paint(dc, s, w, None);
         }
         if let Some(card) = &p.welcome {
             ok &= BitBlt(

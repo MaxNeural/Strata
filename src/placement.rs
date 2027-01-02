@@ -353,10 +353,11 @@ fn common_scales_keep_the_native_rail_inside_its_client() {
             );
             assert_eq!(scale_for(b.width, b.height, dpi), dpi);
             for side in [sidebar::NARROW, sidebar::WIDE] {
-                for k in PLATFORMS {
+                use chrome::Profile::*;
+                for profile in [WeChat, WeCom, Ding, LegacyWork, LegacyDing] {
                     let left = b.x + side * dpi / 96;
-                    let top = b.y + chrome::frame_top(k, dpi);
-                    let height = b.height - chrome::frame_top(k, dpi);
+                    let top = b.y + profile.frame_top(dpi);
+                    let height = b.height - profile.frame_top(dpi);
                     let width = b.width - side * dpi / 96;
                     assert!(left > b.x && top >= b.y && width >= 944 * dpi / 96);
                     assert_eq!(

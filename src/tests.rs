@@ -2000,8 +2000,13 @@ fn sizing_grips_reach_the_host_without_changing_child_bounds() {
         let mut size: RECT = zeroed();
         GetClientRect(v.frame, &mut size);
         assert_eq!((size.right, size.bottom), (944, 770));
-        for (x, y) in [(942, 385), (472, 768), (472, 13)] {
+        // The top grip is now a narrow resize edge. The former y=13
+        // check fell inside WeCom's actual interactive header.
+        for (x, y) in [(942, 385), (472, 768), (472, 1), (56, 1)] {
             assert_eq!(PtInRegion(mask, x, y), 0, "blocked: {x} {y}");
+        }
+        for x in [56, 472] {
+            assert_ne!(PtInRegion(mask, x, 13), 0, "native header covered at x={x}");
         }
         assert_ne!(PtInRegion(mask, 472, 385), 0);
         DeleteObject(mask);

@@ -290,12 +290,7 @@ fn client_motion() {
                 && GetWindowRgn(client_frame, child_mask) > 1
                 && PtInRegion(child_mask, dimensions.right - 2, dimensions.bottom / 2) == 0
                 && PtInRegion(child_mask, dimensions.right / 2, dimensions.bottom - 2) == 0
-                && (chrome::frame_top(app.items[index].c.kind, d) >= 15 * d / 96
-                    || PtInRegion(
-                        child_mask,
-                        dimensions.right / 2,
-                        15 * d / 96 - chrome::frame_top(app.items[index].c.kind, d),
-                    ) == 0)
+                && PtInRegion(child_mask, dimensions.right / 2, 1) == 0
                 && PtInRegion(child_mask, dimensions.right / 2, dimensions.bottom / 2) != 0
                 && hit(w * 96 / d - 1, height * 48 / d) == HTRIGHT as isize
                 && hit(w * 48 / d, height * 96 / d - 1) == HTBOTTOM as isize
@@ -306,7 +301,12 @@ fn client_motion() {
             let hit_ok = hit(46, 42) == HTCAPTION as isize
                 && hit(174, 44) == HTCLIENT as isize
                 && hit(38, 95) == HTCLIENT as isize
-                && hit((app.side() + w * 96 / d) / 2, 15) == HTCAPTION as isize;
+                && hit(app.side() + 30, 15)
+                    == if app.caption_profile().fused() {
+                        HTCLIENT as isize
+                    } else {
+                        HTCAPTION as isize
+                    };
             ok &= hit_ok;
             if std::env::var_os("STRATA_SUSTAINED").is_some() {
                 println!("real client={title} header_hit={hit_ok}");
@@ -1921,6 +1921,7 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
         let mut totals: [Vec<u128>; 3] = Default::default();
         let mut gaps: [Vec<u128>; 3] = Default::default();
         let mut stages: [Vec<u128>; 3] = Default::default();
+        let mut slow_queue = Vec::new();
         let mut peak_messages = 0;
         let mut release = None;
         let mut count = 0;
@@ -1990,11 +1991,31 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
                 };
                 let applied = Instant::now();
                 let mut pumped = 0;
-                while pumped < 64 && PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                while pumped < 64 {
+                    let take = Instant::now();
+                    let ready = PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0;
+                    let cost = take.elapsed();
+                    if cost.as_millis() >= 25 {
+                        slow_queue.push(("wait", 0, cost.as_micros()));
+                    }
+                    if !ready {
+                        break;
+                    }
                     if message.hwnd == h && matches!(message.message, DRAW | WM_PAINT) {
                         redraws += 1;
                     }
+                    let work = Instant::now();
                     DispatchMessageW(&message);
+                    let cost = work.elapsed();
+                    if cost.as_millis() >= 25 {
+                        // Record the event class on the host only. No event payloads.
+                        let event = if message.hwnd == h {
+                            message.message
+                        } else {
+                            0
+                        };
+                        slow_queue.push(("dispatch", event, cost.as_micros()));
+                    }
                     pumped += 1;
                 }
                 peak_messages = peak_messages.max(pumped);
@@ -2078,6 +2099,7 @@ unsafe fn sustained(mut app: Box<App>, label: &str) -> (Box<App>, bool) {
             }
             println!("sustained client={label} op={name} interval={} n={n} median_us={} p95_us={} max_us={} over50={} gap95_us={}",i+1, totals[i][(n-1)/2],totals[i][(n*95).div_ceil(100)-1],totals[i][n-1],totals[i].iter().filter(|&&n|n>50000).count(),gaps[i][(n*95).div_ceil(100)-1]);
         }
+        println!("queue_delays client={label} op={name} ms25={slow_queue:?}");
         println!("sustained client={label} op={name} messages={count} peak={peak_messages} cap_hits={limit} draws={redraws} gdi={gdi:?} precise={exact} restored={fit}");
         ok &= fit && exact && IsHungAppWindow(app.items[index].c.h) == 0;
     }

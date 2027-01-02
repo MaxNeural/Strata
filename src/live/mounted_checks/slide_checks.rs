@@ -163,6 +163,18 @@ unsafe fn travel(mut app: Box<App>, fixture: bool) -> (Box<App>, bool) {
     let changes = sizes().saturating_sub(initial);
     let mut gaps: Vec<_> = trace.windows(2).map(|p| p[1].0 - p[0].0).collect();
     let n = gaps.len();
+    if !fixture && n >= 3 {
+        // The first interval includes the click and cold artwork generation.
+        // Distinguish it from animation stalls and the final client layout.
+        let middle = &gaps[1..n - 1];
+        println!(
+            "rail_time kind={kind} first_us={} motion_max_us={} motion_over50={} last_us={}",
+            gaps[0],
+            middle.iter().max().unwrap(),
+            middle.iter().filter(|&&t| t > 50_000).count(),
+            gaps[n - 1]
+        );
+    }
     gaps.sort_unstable();
     let duration = trace.last().unwrap().0;
     let stable = app.side() == to

@@ -48,7 +48,7 @@
 
 ## 验证本地升级
 
-在两个新目录里分别解压上一版 0.5.2 和本次 0.5.3 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
+在两个新目录里分别解压上一版 0.5.3 和本次 0.5.4 便携包，先对照各发行页的 SHA-256 确认 ZIP，再执行以下命令。请保留两个 EXE 各自的 `Strata.exe.sha256`。
 
 ```powershell
 $env:STRATA_PREVIOUS_EXE = (Resolve-Path -LiteralPath '.\dist\old\Strata.exe').Path

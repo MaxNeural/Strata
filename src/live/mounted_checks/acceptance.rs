@@ -89,7 +89,7 @@ fn resize_lifecycle() {
             assert_eq!(owner.0.id(), pid(client));
             let mut r: RECT = zeroed();
             GetClientRect(app.h, &mut r);
-            r.top = chrome::frame_top(app.items[i].c.kind, app.dpi());
+            r.top = app.items[i].chrome.profile.frame_top(app.dpi());
             r.left = app.side() * app.dpi() / 96;
             let delay = [280, 90, 410][i];
             let active = windows_sys::core::w!("Strata.Fixture.InResize");

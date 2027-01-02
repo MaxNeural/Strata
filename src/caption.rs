@@ -78,7 +78,7 @@ impl Travel {
         true
     }
 }
-pub fn header(x: i32, y: i32, width: i32, side: i32, dpi: i32) -> bool {
+pub fn header(x: i32, y: i32, side: i32, dpi: i32, title: chrome::Title) -> bool {
     let px = |v: i32| v * dpi / 96;
     let cx = sidebar::button(side);
     // The top four DIPs of this button overlap the caption.
@@ -87,7 +87,11 @@ pub fn header(x: i32, y: i32, width: i32, side: i32, dpi: i32) -> bool {
     }
     y >= 0
         && x >= 0
-        && (y < px(chrome::WECHAT_TITLE) && x < width - px(108) || x < px(side) && y < px(70))
+        && if x < px(side) {
+            y < px(70)
+        } else {
+            title.draggable(x - px(side), y)
+        }
 }
 
 /// Coalesce pointer events to a single pending frame. The most recent
@@ -420,7 +424,15 @@ impl Caption {
 #[test]
 fn header_leaves_controls_and_accounts_interactive() {
     for d in [96, 120, 144, 168, 192, 240] {
-        let hit = |x, y, side| header(x * d / 96, y * d / 96, 1160 * d / 96, side, d);
+        let hit = |x, y, side| {
+            header(
+                x * d / 96,
+                y * d / 96,
+                side,
+                d,
+                chrome::Title::new(chrome::Profile::WeChat, (1160 - side) * d / 96, d, d, false),
+            )
+        };
         assert!(hit(32, 42, 216));
         assert!(hit(600, 18, 216));
         assert!(!hit(174, 44, 216));

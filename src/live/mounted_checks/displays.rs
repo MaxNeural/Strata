@@ -324,14 +324,15 @@ unsafe fn visit(
         && actual[3] - actual[1] == goal_h;
     ShowWindow(h, SW_MAXIMIZE);
     app = pump(app, 425, false);
-    let maximized = IsZoomed(h) != 0 && s.fit(&app, index);
+    let maximized = IsZoomed(h) != 0 && s.fit(&app, index) && caption_grid(&app, false);
     if live {
         edges_ok &= edges::check(&app, index, "maximize");
     }
     let max_rect = rect_of(h);
     ShowWindow(h, SW_RESTORE);
     app = pump(app, 425, false);
-    let restored = IsZoomed(h) == 0 && s.fit(&app, index) && rect_of(h) == actual;
+    let restored =
+        IsZoomed(h) == 0 && s.fit(&app, index) && rect_of(h) == actual && caption_grid(&app, false);
     if live {
         let after_restore;
         (app, after_restore) = verify_rail(app, index, "restore");

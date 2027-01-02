@@ -2,6 +2,14 @@
 
 [使用说明](./docs/USAGE.md) · [查看发行版](https://github.com/MaxNeural/Strata/releases)
 
+## 0.5.4 企微和钉钉工具栏贴顶
+
+[下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.4) · [与 0.5.3 比较](https://github.com/MaxNeural/Strata/compare/v0.5.3...v0.5.4)
+
+- 移除已识别企微、钉钉主窗口上方的额外空白条。按照各自的工具栏配色绘制顶边，保留微信已有的标题区域。
+- 可拖动企微会话标题上方、钉钉个人状态与搜索历史之间的空白。工具栏较窄时可用左侧「我的账号」移动整个窗口。
+- 拖动过程中复用 Strata 已绘制的侧栏和边缘，局部露出时按需补画。侧栏展开或收起后再校准聊天区尺寸。
+
 ## 0.5.3 微信边框、系统主题与钉钉头像
 
 [下载便携版](https://github.com/MaxNeural/Strata/releases/tag/v0.5.3) · [与 0.5.2 比较](https://github.com/MaxNeural/Strata/compare/v0.5.2...v0.5.3)

@@ -301,6 +301,72 @@ unsafe fn inspect_title(app: &App, c: &Candidate) -> bool {
         }
     };
     let middle = (f[0] + f[2]) / 2;
+    if app.caption_profile().fused() {
+        let profile = app.caption_profile();
+        let screen = GetDpiForWindow(app.h) as i32;
+        let title = chrome::Title::window(app.h, profile, f[2] - f[0], d);
+        let [corner, _, drag] = title.holes();
+        let header = app.items[app.selected].chrome.color();
+        let n = |dip| dip * screen / 96;
+        let chrome_x = f[0] + corner[0] + 2 * d / 96;
+        let corner_colors = [
+            rgb(chrome_x, 9),
+            rgb(chrome_x, 17),
+            rgb(chrome_x, profile.button_height() - 4),
+        ];
+        let aligned = f[1] == rect[1] && f[2] == rect[2];
+        let match_rgb = |a: u32, b: u32| {
+            a != u32::MAX
+                && b != u32::MAX
+                && [0, 8, 16]
+                    .into_iter()
+                    .all(|k| ((a >> k) & 255u32).abs_diff((b >> k) & 255u32) <= 5)
+        };
+        let mut ok = aligned
+            && header
+                .is_some_and(|main| corner_colors.iter().all(|&sample| match_rgb(sample, main)));
+        if drag[2] > drag[0] {
+            let paint = rgb(f[0] + (drag[0] + drag[2]) / 2, 14);
+            ok &= header.is_some_and(|main| match_rgb(main, paint));
+        }
+        let mut policy = 0;
+        if GetWindowDisplayAffinity(c.h, &mut policy) != 0 && policy != 0
+            || GetWindowDisplayAffinity(app.h, &mut policy) != 0 && policy != 0
+        {
+            ReleaseDC(app.h, dc);
+            return false;
+        }
+        // Only compare solid fills along the empty top margin. No window
+        // images, labels, message strings, user names or avatars are recorded.
+        let client_dc = GetDC(c.h);
+        if client_dc.is_null() {
+            ReleaseDC(app.h, dc);
+            return false;
+        }
+        let swatch = |x: i32, y: i32| {
+            let p = GetPixel(client_dc, x, n(y));
+            if p == u32::MAX {
+                p
+            } else {
+                p.swap_bytes() >> 8
+            }
+        };
+        let mut probes = Vec::new();
+        if IsZoomed(app.h) == 0 {
+            for x in [36, 110, 218, 240] {
+                let a = rgb(f[0] + n(x), 1);
+                let b = swatch(n(x), 5);
+                probes.push((x, a, b));
+                ok &= match_rgb(a, b);
+            }
+        }
+        let beside = swatch(corner[0] - n(7), 4);
+        ok &= header.is_some_and(|p| match_rgb(p, beside));
+        println!("native_title profile={profile:?} frame_y={} button_rgb={corner_colors:06x?} edge_to_native={probes:06x?} caption={header:06x?} adjacent={beside:06x} aligned={aligned} match={ok}",f[1]-rect[1]);
+        ReleaseDC(c.h, client_dc);
+        ReleaseDC(app.h, dc);
+        return ok;
+    }
     let samples = [
         rgb(f[0] + 40 * d / 96, 4),
         rgb(middle, 4),
@@ -400,7 +466,7 @@ fn caption_cycle() {
             println!("{}", describe(app.h, c.kind, c.h));
             inspect_border(app.h, c.h);
             let matched = inspect_title(&app, c);
-            if c.kind == 0 && GetForegroundWindow() == app.h {
+            if GetForegroundWindow() == app.h || app.caption_profile().fused() {
                 ok &= matched;
             }
             let ctx = (app.h, vec![(c.kind, c.h)]);

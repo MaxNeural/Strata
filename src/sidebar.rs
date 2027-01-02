@@ -259,8 +259,7 @@ impl App {
         let mut r: RECT = zeroed();
         let width = s.travel.at(now);
         let dpi = s.dpi;
-        if width == s.travel.to
-            || self.page != 0
+        if self.page != 0
             || self.extra.motion.active
             || self.extra.presence.hidden.is_some()
             || IsIconic(self.h) != 0
@@ -271,6 +270,27 @@ impl App {
             || self.items.get(self.selected).map(|v| v.c.identity()) != s.client
         {
             self.layout(false);
+            return;
+        }
+        if width == s.travel.to {
+            let mut release = false;
+            if let Some(v) = self.items.get_mut(self.selected) {
+                if v.chrome.profile.fused() && width != s.width {
+                    r.left = width * dpi / 96;
+                    if width == NARROW {
+                        // The frame has already grown to its full width. Only
+                        // move and unclip it, with no extra foreign WM_SIZE.
+                        v.slide_to(r.left, r.right, dpi);
+                    } else {
+                        // Shrink once on the same worker used for a live drag.
+                        // A visible native toolbar can block a synchronous
+                        // SWP_FRAMECHANGED long after the last animated step.
+                        v.live_size(r);
+                        release = true;
+                    }
+                }
+            }
+            self.place_windows(false, release);
             return;
         }
         if width == s.width {

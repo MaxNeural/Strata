@@ -50,52 +50,65 @@ fn paint_budget() {
         let mut maximum = 0;
         // Change only the renderer's test input. Do not alter Windows'
         // DPI, user settings, or the separate fixture windows.
-        for dpi in [96, 120, 144, 168, 192] {
-            let mut equal = true;
-            for compact in [false, true] {
-                app.cfg["compact"] = json!(compact);
-                for dark in [false, true] {
-                    app.cfg["theme"] = json!(if dark { 2 } else { 1 });
-                    app.extra.motion.fixture_dpi = Some(dpi);
-                    app.hover = Some(Action::Close);
-                    app.extra.motion.full_canvas = true;
-                    app.paint();
-                    let legacy = app.extra.motion.test_pixels();
-                    let controls = hitboxes(&app);
-                    app.extra.motion.full_canvas = false;
-                    app.paint();
-                    let split = app.extra.motion.test_pixels();
-                    if !dark {
-                        app.extra.motion.test_resize_damage();
-                        println!("partial_resize_dpi={dpi} compact={compact} changes=5 exact=true");
+        for index in [1, 2, 0] {
+            app.selected = index;
+            app.layout(false);
+            app = pump(app, 105, false);
+            let profile = app.caption_profile();
+            for dpi in [96, 120, 144, 168, 192] {
+                let mut equal = true;
+                for compact in [false, true] {
+                    app.cfg["compact"] = json!(compact);
+                    for dark in [false, true] {
+                        app.cfg["theme"] = json!(if dark { 2 } else { 1 });
+                        app.extra.motion.fixture_dpi = Some(dpi);
+                        app.items[index].chrome.fixture_surface(dark);
+                        app.hover = Some(Action::Close);
+                        app.extra.motion.full_canvas = true;
+                        app.paint();
+                        let legacy = app.extra.motion.test_pixels();
+                        let controls = hitboxes(&app);
+                        if !dark {
+                            app.extra.motion.test_resize_damage();
+                        }
+                        app.extra.motion.full_canvas = false;
+                        app.paint();
+                        let split = app.extra.motion.test_pixels();
+                        if !dark {
+                            app.extra.motion.test_resize_damage();
+                            println!("profile={profile:?} partial_resize_dpi={dpi} compact={compact} changes=5 exact=true");
+                        }
+                        let mut same = legacy == split
+                            && controls == hitboxes(&app)
+                            && app.extra.motion.test_footprint().unwrap().0;
+                        if !same {
+                            let mismatch = legacy
+                                .iter()
+                                .zip(&split)
+                                .position(|(a, b)| a != b)
+                                .map(|i| (i % w, i / w, legacy[i], split[i]));
+                            println!("layout diff profile={profile:?} dpi={dpi} compact={compact} dark={dark} first={mismatch:?}");
+                        }
+                        app.hover = Some(Action::Select(2));
+                        app.paint();
+                        app.hover = Some(Action::Select(1));
+                        app.paint_badges();
+                        let partial = app.extra.motion.test_pixels();
+                        app.extra.motion.full_canvas = true;
+                        app.paint();
+                        same &= partial == app.extra.motion.test_pixels();
+                        equal &= same;
+                        app.extra.motion.fixture_dpi = None;
+                        app.extra.motion.full_canvas = false;
+                        app = pump(app, 12, false);
                     }
-                    let mut same = legacy == split
-                        && controls == hitboxes(&app)
-                        && app.extra.motion.test_footprint().unwrap().0;
-                    if !same {
-                        let mismatch = legacy
-                            .iter()
-                            .zip(&split)
-                            .position(|(a, b)| a != b)
-                            .map(|i| (i % w, i / w, legacy[i], split[i]));
-                        println!("layout diff dpi={dpi} compact={compact} dark={dark} first={mismatch:?}");
-                    }
-                    app.hover = Some(Action::Select(2));
-                    app.paint();
-                    app.hover = Some(Action::Select(1));
-                    app.paint_badges();
-                    let partial = app.extra.motion.test_pixels();
-                    app.extra.motion.full_canvas = true;
-                    app.paint();
-                    same &= partial == app.extra.motion.test_pixels();
-                    equal &= same;
-                    app.extra.motion.fixture_dpi = None;
-                    app.extra.motion.full_canvas = false;
-                    app = pump(app, 12, false);
                 }
+                println!(
+                    "profile={profile:?} renderer_dpi={dpi} cases=4 exact_rgb_hits_hover={equal}"
+                );
+                ok &= equal;
             }
-            println!("renderer_dpi={dpi} cases=4 exact_rgb_hits_hover={equal}");
-            ok &= equal;
+            app.items[index].chrome = chrome::Cache::new(profile);
         }
         for compact in [false, true] {
             app.cfg["compact"] = json!(compact);

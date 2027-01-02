@@ -243,16 +243,17 @@ impl App {
         rect.left = self.side() * d / 96;
         let panel = self.use_surface();
         let live = self.page == 0 || panel;
+        self.caption_profile().publish(self.h);
         for (i, v) in self.items.iter_mut().enumerate() {
             if live && i == self.selected {
                 continue;
             }
-            rect.top = chrome::frame_top(v.c.kind, d);
+            rect.top = v.chrome.profile.frame_top(d);
             v.layout(rect, false);
         }
         if live {
             if let Some(v) = self.items.get_mut(self.selected) {
-                rect.top = chrome::frame_top(v.c.kind, d);
+                rect.top = v.chrome.profile.frame_top(d);
                 if release && self.page == 0 {
                     v.release_size(rect);
                 } else {
@@ -1037,7 +1038,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             }
             let d = placement::layout_scale(h);
             let side = GetPropW(h, windows_sys::core::w!("Strata.RailDips")) as usize as i32;
-            if caption::header(pt.x, pt.y, r.right, side, d)
+            let title =
+                chrome::Title::window(h, chrome::Profile::current(h), r.right - side * d / 96, d);
+            if caption::header(pt.x, pt.y, side, d, title)
                 && GetPropW(h, windows_sys::core::w!("FW.Modal")).is_null()
             {
                 HTCAPTION as _
@@ -1115,7 +1118,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             let mut ps = zeroed();
             let dc = BeginPaint(h, &mut ps);
             let mut blit = false;
-            let in_loop = desktop::resize(h, |app| blit = app.paint_motion(dc));
+            let in_loop = desktop::resize(h, |app| blit = app.paint_motion(dc, ps.rcPaint));
             EndPaint(h, &ps);
             if !blit && (!in_loop || !desktop::resize(h, |app| app.paint())) {
                 let mut pending = zeroed();

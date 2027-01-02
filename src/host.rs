@@ -226,6 +226,7 @@ pub struct Hosted {
     pub unread: u32,
     pub chrome: chrome::Cache,
     wechat_mask: Option<wechat::Mask>,
+    clip_layout: Option<(chrome::Title, i32)>,
     last_size: (i32, i32, u32),
     last_origin: (i32, i32),
     last_fit: Option<std::time::Instant>,
@@ -416,6 +417,7 @@ impl Hosted {
             return Err("客户端与容器的 DPI 模式不兼容，窗口已保持独立".into());
         }
         windows_sys::Win32::UI::Input::Ime::ImmAssociateContext(frame, null_mut());
+        let profile = chrome::Profile::for_client(&c);
         let mut host = Self {
             c,
             frame,
@@ -429,8 +431,9 @@ impl Hosted {
             focus_checks: Default::default(),
             activated: Default::default(),
             unread: 0,
-            chrome: Default::default(),
+            chrome: chrome::Cache::new(profile),
             wechat_mask: None,
+            clip_layout: None,
             last_size: (0, 0, 0),
             last_origin: (0, 0),
             last_fit: None,
@@ -552,6 +555,14 @@ impl Hosted {
     pub(crate) fn wechat_insets(&self) -> [i32; 4] {
         self.wechat_mask.map_or([0; 4], |mask| mask.insets)
     }
+    unsafe fn clip_matches(&self, w: i32, h: i32, dpi: u32) -> bool {
+        self.c.kind >= 5
+            || self.clip_layout
+                == Some((
+                    chrome::Title::window(self.main, self.chrome.profile, w, dpi as i32),
+                    h,
+                ))
+    }
     unsafe fn clip(
         &mut self,
         on: bool,
@@ -562,6 +573,7 @@ impl Hosted {
     ) -> bool {
         if !on || self.c.kind >= 5 {
             self.wechat_mask = None;
+            self.clip_layout = None;
             SetWindowRgn(self.frame, null_mut(), 0);
             return false;
         }
@@ -592,7 +604,8 @@ impl Hosted {
         // The client covers the full host frame. A hit on its HWND cannot
         // reach Strata's WM_NCHITTEST. Expose a slim, curved resize grip
         // without changing the actual layout or size of the chat window.
-        let grip = if !zoomed { (3 * d / 96).max(2) } else { 0 };
+        let title = chrome::Title::new(self.chrome.profile, w, d, host, zoomed);
+        let grip = title.grip();
         let mask = CreateRoundRectRgn(
             0,
             0,
@@ -612,8 +625,11 @@ impl Hosted {
                 return false;
             }
         }
-        // Leave one continuous Strata caption above native interactive controls.
-        for [left, top, right, bottom] in chrome::Title::new(self.c.kind, w, d).holes() {
+        // Only the pixels removed here can reach the parent hit test.
+        for [left, top, right, bottom] in title.holes() {
+            if left >= right || top >= bottom {
+                continue;
+            }
             let rect = CreateRectRgn(px(left), px(top), px(right), px(bottom));
             if rect.is_null() {
                 DeleteObject(mask);
@@ -632,6 +648,7 @@ impl Hosted {
             return false;
         }
         self.wechat_mask = crop;
+        self.clip_layout = Some((title, h));
         true
     }
     pub unsafe fn layout(&mut self, r: RECT, selected: bool) {
@@ -721,6 +738,21 @@ impl Hosted {
         let resize = self.last_size != (width, height, dpi);
         let origin = if active { (r.left, r.top) } else { (0, 0) };
         if !changed && !resize && origin == self.last_origin && (!active || self.frame_matches(r)) {
+            // A snapped window can have the same dimensions as the maximized
+            // one. Refresh only the host clip, without resizing the client.
+            if active
+                && !self.clip_matches(width, height, dpi)
+                && self.clip(true, width, height, dpi, None)
+            {
+                self.chrome.retry();
+                InvalidateRect(self.main, null(), 0);
+                RedrawWindow(
+                    self.frame,
+                    null(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
+                );
+            }
             // The last child resize can still be in flight even if this
             // frame already has the requested size. Never wait for a
             // synchronous pin on the interactive path in that case.
@@ -1570,8 +1602,11 @@ impl App {
         }
         let dpi = self.dpi();
         r.left = self.side() * dpi / 96;
-        r.top = chrome::frame_top(v.c.kind, dpi);
-        !v.shown || v.last_size.2 != dpi as u32 || !v.frame_matches(r)
+        r.top = v.chrome.profile.frame_top(dpi);
+        !v.shown
+            || v.last_size.2 != dpi as u32
+            || !v.frame_matches(r)
+            || !v.clip_matches(r.right - r.left, r.bottom - r.top, dpi as u32)
     }
     pub unsafe fn align_clients(&mut self, changed: Option<(usize, HWND)>) {
         if self.extra.motion.active
